@@ -30,12 +30,12 @@ def upstream_error(code, retry_after=None):
   return BiliUnavailable('该视频或分集暂不可用。','not-found',404)
  return BiliUnavailable('B 站接口暂不可用，请稍后重试。')
 
-def _request(resource,params):
- fresh = resource in ('x/web-interface/popular','x/web-interface/newlist')
+def _request(resource,params,*,fresh=False):
+ cacheable = resource not in ('x/web-interface/popular','x/web-interface/newlist')
  key=(resource,urllib.parse.urlencode(params))
  with _LOCK:
   hit=_CACHE.get(key)
-  if not fresh and hit and time.monotonic()-hit[0]<120:return hit[1]
+  if cacheable and not fresh and hit and time.monotonic()-hit[0]<120:return hit[1]
  req=urllib.request.Request('https://api.bilibili.com/'+resource+'?'+key[1],headers={'User-Agent':'Mozilla/5.0','Referer':'https://www.bilibili.com/','Accept':'application/json'})
  try:
   with urllib.request.urlopen(req,timeout=6) as response:d=json.loads(response.read(3_000_000))
@@ -47,7 +47,7 @@ def _request(resource,params):
   raise BiliUnavailable('B 站接口返回格式异常，请稍后重试。')
  if d.get('code')!=0:
   raise upstream_error(d.get('code'))
- if not fresh:
+ if cacheable:
   with _LOCK:_CACHE[key]=(time.monotonic(),d['data'])
  return d['data']
 def cover_url(value):
@@ -452,10 +452,13 @@ def danmaku(query):
 
 def playback(query):
  params = part_params(query)
+ refresh = query.get('refresh') == ['1']
+ def source_request(options):
+  return _request('x/player/playurl',{**params,**options},**({'fresh':True} if refresh else {}))
  manifest = None
  if query.get('format') != ['mp4']:
   try:
-   manifest = dash_manifest(_request('x/player/playurl', {**params, 'qn': 16, 'fnval': 16}))
+   manifest = dash_manifest(source_request({'qn':16,'fnval':16}))
   except BiliUnavailable as error:
    if error.reason in ('not-found','upstream-restricted','rate-limited'):
     raise
@@ -464,7 +467,7 @@ def playback(query):
  if manifest:
   source = {'manifest':manifest}
  else:
-  info = _request('x/player/playurl', {**params, 'qn': 16, 'fnval': 1, 'platform': 'html5'})
+  info = source_request({'qn':16,'fnval':1,'platform':'html5'})
   videos = info.get('durl') or []
   if info.get('is_preview') or info.get('is_drm') or len(videos) != 1 or 'mp4' not in str(info.get('format', '')).lower():
    raise BiliUnavailable('此视频暂无可直接播放的公开媒体。','no-stream')

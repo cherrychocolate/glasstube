@@ -22,7 +22,7 @@ let loginMessage = '';
 let dashPlayer = null;
 let loginAttempt = 0, loginBusy = false;
 const read=()=>{try{return JSON.parse(localStorage.getItem('lego-bilibili-v1')||'{}')}catch{return {}}};
-const saved=read();let state={route:'home',panel:'',mode:'demo',items:samples,query:'',selected:samples[0],busy:false,error:'',notice:'',rate:[.5,.75,1,1.25,1.5,2].includes(saved.rate)?saved.rate:1,mirror:!!saved.mirror,subtitle:saved.subtitle!==false,danmaku:!!saved.danmaku,curated:!!saved.curated,history:saved.history||{},cache:[],cacheBusy:false,cacheError:'',offline:false,part:1};
+const saved=read();let state={route:'home',panel:'',mode:'demo',items:samples,query:'',selected:samples[0],busy:false,error:'',notice:'',rate:[.5,.75,1,1.25,1.5,2].includes(saved.rate)?saved.rate:1,mirror:!!saved.mirror,subtitle:saved.subtitle!==false,danmaku:saved.danmaku!==false,curated:!!saved.curated,history:saved.history||{},cache:[],cacheBusy:false,cacheError:'',offline:false,part:1};
 let media=null,mediaID='',mediaURL='',generation=0,lastSave=0;const stack=[],focusMemory=new Map(),scrollMemory=new Map(),browseHeights=new Map();
 function persist(){try{localStorage.setItem('lego-bilibili-v1',JSON.stringify({rate:state.rate,mirror:state.mirror,subtitle:state.subtitle,danmaku:state.danmaku,curated:state.curated,history:state.history}))}catch{state.notice='浏览器未能保存观看设置。'}}
 const scope=()=>state.route+':'+(['shelf','topic'].includes(state.route)?viewTitle+':':'')+state.panel;
@@ -70,10 +70,26 @@ function draw(defaultID){
     if(target)focus(target.dataset.biliId);
   });
 }
-function go(route, render = true, origin){if(shortRoute()&&route!=='shorts'){clearTimeout(shortsNavTimer);shortToast('');shortToast('','intro');endShortGesture();if(media?.tagName==='VIDEO')saveProgress(media,selected().id,1);}if(state.route==='search'){const {query,mode,items,error,notice}=state;searchSession={query,mode,items,error,notice};lastSearchResult=searchResult;lastSearchFilter=searchFilter;}generation++;state.busy=false;remember();stack.push({focus:origin||focusMemory.get(scope()),route:state.route,selected:state.selected,part:state.part,items:state.items,query:state.query,mode:state.mode,offline:state.offline,viewTitle,stream,searchResult,searchFilter,folders:state.folders,error:state.error,notice:state.notice});state.route=route;state.panel='';state.error='';state.notice='';if(route!=='player')media?.pause?.();if(render)draw();}
+function go(route, render = true, origin){if(shortRoute()&&route!=='shorts'){clearTimeout(shortsNavTimer);shortToast('');shortToast('','intro');endShortGesture();if(media?.tagName==='VIDEO')saveProgress(media,selected().id,1);release();}if(state.route==='search'){const {query,mode,items,error,notice}=state;searchSession={query,mode,items,error,notice};lastSearchResult=searchResult;lastSearchFilter=searchFilter;}generation++;state.busy=false;remember();stack.push({focus:origin||focusMemory.get(scope()),route:state.route,selected:state.selected,part:state.part,items:state.items,query:state.query,mode:state.mode,offline:state.offline,viewTitle,stream,searchResult,searchFilter,folders:state.folders,error:state.error,notice:state.notice});state.route=route;state.panel='';state.error='';state.notice='';if(route!=='player')media?.pause?.();if(render)draw();}
 function back(){if(!active())return false;if(shortRoute())return shortBack();if(immersive&&!state.panel){setImmersive(false);return true;}if(state.panel){if(state.panel==='danmaku'){state.panel='danmaku-options';draw('danmaku');return true}if(state.panel==='login')stopPoll();if(state.panel==='library-tools'){state.panel='';draw('library-tools');return true;}if(state.panel==='danmaku-options'){state.panel='settings';draw('danmaku-options');return true;}state.panel='';draw(focusMemory.get(scope())||'settings');return true}if(stack.length){if(state.route==='player'&&!state.busy&&media?.tagName==='VIDEO')saveProgress(media,selected().id,state.part);generation++;state.busy=false;remember();media?.pause?.();const {focus:origin,searchResult:previousSearch,searchFilter:previousFilter,...previous}=stack.pop();Object.assign(state,previous);viewTitle=previous.viewTitle;stream=previous.stream;searchResult=previousSearch;searchFilter=previousFilter;draw(origin);return true}osNavigate('center');return true}
 function showPanel(panel, initialFocus){remember();state.panel=panel;draw(initialFocus)}
-async function request(path,post=false){const controller=new AbortController(),timer=setTimeout(()=>controller.abort(),9500);try{const r=await fetch('/api/bilibili/'+path,{signal:controller.signal,cache:'no-store',...(post?{method:'POST',headers:{'Content-Type':'application/json'},body:'{}'}:{})});const d=await r.json();if(!r.ok)throw Object.assign(Error(d.error||'读取失败'),{reason:d.reason,retryAfter:d.retryAfter});return d}finally{clearTimeout(timer)}}
+async function request(path,post=false,signal) {
+  const controller=new AbortController();
+  const abort=()=>controller.abort();
+  if(signal?.aborted)abort();
+  else signal?.addEventListener('abort',abort,{once:true});
+  const timer=setTimeout(abort,9500);
+  try {
+    const r=await fetch('/api/bilibili/'+path,{signal:controller.signal,cache:'no-store',
+      ...(post?{method:'POST',headers:{'Content-Type':'application/json'},body:'{}'}:{})});
+    const data=await r.json();
+    if(!r.ok)throw Object.assign(Error(data.error||'读取失败'),{reason:data.reason,retryAfter:data.retryAfter});
+    return data;
+  } finally {
+    clearTimeout(timer);
+    signal?.removeEventListener('abort',abort);
+  }
+}
 async function loadSearch() {
   const gen = ++generation;
   state.mode='live';
@@ -179,7 +195,7 @@ async function detail(id, direct = false, recommendation, replace = false) {
   stream = null;
   state.busy = direct && item.mode==='official';
   autoStart = direct;
-  draw(direct ? 'toggle' : 'watch');
+  draw(direct ? 'back' : 'watch');
   if (item.mode !== 'official') return;
   if(direct)void watchVideo(false,true);
   const q = encodeURIComponent(id);
@@ -344,12 +360,13 @@ function shortsView() {
   return `<div class="bili-shorts-nav" ${shorts.nav?'':'hidden'}>${sectionBar('shorts')}</div>
     <div class="bili-shorts-view" role="region" aria-label="短视频播放器">
       <div class="bili-media-mount"></div>
+      ${button('enable-sound','开启声音','class="bili-enable-sound" hidden')}
       <button class="bili-short-stage" data-bili-id="short-stage" data-focus-default type="button"
         aria-label="显示短视频操作" aria-controls="bili-short-menu" aria-expanded="${!!shorts.menu}"></button>
       <p class="bili-short-status" id="bili-play-status" role="status">${state.busy?'正在加载…':failure?H(state.notice):''}</p>
       ${failure?['not-found','no-stream'].includes(state.playError)
         ?button('short-skip','下一条','class="bili-short-retry"')
-        :button('short-retry','重试播放','class="bili-short-retry"'):''}
+        :button('short-retry','刷新播放源','class="bili-short-retry"'):''}
       ${!video?button('short-reload','加载短视频','class="bili-short-retry"'):''}
       ${video?`<div class="bili-short-info"><strong>${H(video.author)}</strong><h1>${H(video.title)}</h1>
         <progress id="bili-progress-bar" max="1" value="0" aria-label="播放进度"></progress></div>`:''}
@@ -455,8 +472,8 @@ document.addEventListener('keyup',event=>{
 let autoStart = false;
 let immersive = false;
 let playbackCooldownUntil = 0;
-let startupTimer;
-async function watchVideo(preferMp4 = false, autoplay = false) {
+let startupTimer, pendingPlayback;
+async function watchVideo(preferMp4 = false, autoplay = true, refresh = false) {
   if (!playingRoute()) go('player',false);
   else remember();
   autoStart = autoplay;
@@ -464,30 +481,33 @@ async function watchVideo(preferMp4 = false, autoplay = false) {
   if (playingRoute() && selected().mode!=='demo') release();
   stream = null;
   state.playError = '';
-  if (selected().mode === 'demo') { draw('toggle'); return; }
+  if (selected().mode === 'demo') { draw('back'); return; }
   const gen = ++generation;
+  pendingPlayback?.abort();
+  const pending=pendingPlayback=new AbortController();
   const started=performance.now();
   const address='id='+encodeURIComponent(selected().id)+'&page='+state.part;
   state.busy = true;
-  draw();
+  draw(shortRoute()?undefined:'back');
   try {
     const path='play?'+address+
-      ((preferMp4||!window.dashjs||!window.MediaSource)?'&format=mp4':'');
+      ((preferMp4||!window.dashjs||!window.MediaSource)?'&format=mp4':'')+(refresh?'&refresh=1':'');
     const cooldown=Math.ceil((playbackCooldownUntil-Date.now())/1000);
     if(cooldown>0) throw Object.assign(Error('B 站请求过于频繁，请在 '+cooldown+' 秒后重试。'),{reason:'rate-limited'});
     let result;
     try {
-      result=await request(path);
+      result=await request(path,false,pending.signal);
     } catch(error) {
       if(error.reason!=='upstream-unavailable'||gen!==generation)throw error;
       await new Promise(resolve=>setTimeout(resolve,650));
       if(gen!==generation)return;
-      result=await request(path);
+      result=await request(path,false,pending.signal);
     }
     if (gen === generation) {
       const next=stream={...result,captionCues:[],started,sourceMs:Math.round(performance.now()-started)};
       next.captions=()=>{
-       request('captions?'+address).then(r=>{if(stream===next){next.captionCues=r.captionCues||[];updateMedia();}}).catch(()=>{});
+       next.captionController=new AbortController();
+       request('captions?'+address,false,next.captionController.signal).then(r=>{if(stream===next){next.captionCues=r.captionCues||[];updateMedia();}}).catch(()=>{});
       };
       discovery.remember(selected());
     }
@@ -499,13 +519,18 @@ async function watchVideo(preferMp4 = false, autoplay = false) {
         state.notice='B 站请求过于频繁，请在 '+error.retryAfter+' 秒后重试。';
       } else if(['not-found','no-stream'].includes(error.reason)&&shortRoute()){
         state.notice='这条视频暂不可用，可以切换到下一条。';
-      } else state.notice=error.reason?error.message:'暂时无法加载播放源，请重试。';
+      } else if(error.name==='AbortError')state.notice='播放源请求超时，可以刷新播放源。';
+      else state.notice=error.reason?error.message:'暂时无法加载播放源，可以刷新播放源。';
     }
   } finally {
+    if(pendingPlayback===pending)pendingPlayback=null;
     if (gen === generation) {
       state.busy = false;
       if(shortRoute())draw(shorts.menu?'short-next':shorts.nav?'shorts':'short-stage');
-      else draw(state.panel ? undefined : stream ? 'toggle' : 'retry-play');
+      else {
+        const focused=document.activeElement?.closest('.bili-app')&&document.activeElement.dataset.biliId;
+        draw(state.panel?undefined:focused||'back');
+      }
     }
   }
 }
@@ -1128,7 +1153,7 @@ function player() {
   const controls = `
     <div class="bili-transport" aria-label="播放控制">
       ${iconButton('rewind','后退 10 秒','rewind',transportState,'10')}
-      ${iconButton('toggle','播放或暂停','play',native?'data-focus-default':'disabled')}
+      ${iconButton('toggle','播放或暂停','play',native?'':'disabled')}
       ${iconButton('forward','前进 10 秒','forward',transportState,'10')}
       ${!demo?iconButton('danmaku-switch','弹幕开关','chat',`aria-pressed="${state.danmaku}"`):''}
       ${iconButton('settings','播放设置','settings')}
@@ -1136,21 +1161,22 @@ function player() {
       ${button('save-later',discovery.hasLater(video.id)?'取消稍后看':'稍后看',`class="bili-watch-later" aria-pressed="${discovery.hasLater(video.id)}"`)}
       ${iconButton('fullscreen',immersive?'退出全屏':'全屏播放',immersive?'minimize':'fullscreen')}
     </div>`;
-  return `<header class="bili-watch-heading">${iconButton('back','返回上一页','back')}
+  return `<header class="bili-watch-heading">${iconButton('back','返回上一页','back','data-focus-default')}
       <span>正在播放</span><strong>${H(video.author)}</strong>
     </header>
     <div class="bili-video-stage" role="region" aria-label="GlassTube 播放器">
-      ${!native?`<div class="bili-play-poster">${coverArt(video.cover,video.id)}</div>`:''}
+      <div class="bili-play-poster">${coverArt(video.cover)}</div>
       <div class="bili-media-mount"></div>
+      ${button('enable-sound','开启声音','class="bili-enable-sound" hidden')}
       <div id="bili-danmaku-overlay" aria-hidden="true"></div>
       ${native?'<div id="bili-captions" class="bili-captions" hidden></div>':''}
-      <p class="bili-play-status" id="bili-play-status" role="status">${state.busy?'正在加载…':!native?'播放源暂不可用':''}</p>
+      <p class="bili-play-status" id="bili-play-status" role="status">${state.busy||native?'正在加载…':'播放源暂不可用'}</p>
     </div>
     ${native?'<p class="bili-watch-meta"><progress id="bili-progress-bar" max="1" value="0" aria-label="播放进度"></progress><span id="bili-time"></span></p>':''}
     <div class="bili-watch-info"><h1>${H(heading)}</h1><p>${H(video.author)}${video.topic?' · '+H(video.topic):''}</p></div>
     ${controls}
     <p id="bili-danmaku-status" role="status"></p>
-    ${!native && !state.busy?`<div class="bili-play-recovery"><span role="status">${H(state.notice||'暂时无法加载播放源。')}</span>${button('retry-play','重试播放','data-focus-default')}</div>`:''}
+    ${!native && !state.busy?`<div class="bili-play-recovery"><span role="status">${H(state.notice||'暂时无法加载播放源。')}</span>${button('retry-play','刷新播放源','data-focus-default')}</div>`:''}
     <p id="bili-media-error" class="bili-alert" role="status" hidden></p>
      <div id="bili-watch-episodes">${episodeShelf(video)}</div>
     ${video.description?`<p class="bili-watch-description">${H(video.description)}</p>`:''}
@@ -1215,10 +1241,48 @@ function saveProgress(video,id,part) {
 window.addEventListener('pagehide',()=>{
   if(playingRoute() && !state.busy && media?.tagName==='VIDEO')saveProgress(media,selected().id,state.part);
 });
-function release(){clearTimeout(startupTimer);clearOverlay();if(dashPlayer){const previous=dashPlayer;dashPlayer=null;previous.reset()}media?.pause?.();if(mediaURL)URL.revokeObjectURL(mediaURL);mediaURL='';media=null;mediaID=''}
+function release() {
+  pendingPlayback?.abort();
+  stream?.captionController?.abort();
+  clearTimeout(startupTimer);
+  clearOverlay();
+  const video=media;
+  media=null;
+  mediaID='';
+  if(dashPlayer){
+    const previous=dashPlayer;
+    dashPlayer=null;
+    previous.reset();
+  }
+  if(video){
+    video.onpause=null;
+    video.onloadedmetadata=null;
+    video.onerror=null;
+    video.pause();
+    video.removeAttribute('src');
+    video.load();
+  }
+  if(mediaURL)URL.revokeObjectURL(mediaURL);
+  mediaURL='';
+}
 function applySettings(){if(!media||media.tagName!=='VIDEO')return;media.playbackRate=state.rate;media.classList.toggle('bili-mirrored',state.mirror);for(const track of media.textTracks)track.mode='hidden';updateMedia()}
 function updateMedia(){if(!active()||!playingRoute()||state.busy||!media||media.tagName!=='VIDEO')return;const t=media.currentTime||0;const bar=document.querySelector('#bili-progress-bar');if(bar)bar.value=Number.isFinite(media.duration)&&media.duration>0?t/media.duration:0;const timer=document.querySelector('#bili-time');if(timer)timer.textContent=time(t)+' / '+time(media.duration||selected().duration||30);const play=document.querySelector('[data-bili-id="toggle"]');if(play&&play.dataset.paused!==String(media.paused)){play.dataset.paused=String(media.paused);play.innerHTML=icon(media.paused?'play':'pause');play.title=media.paused?'播放':'暂停'}updateOverlay();const caps=document.querySelector('#bili-captions');if(caps){const cues=['本地交互样片 · 非 B 站视频','镜像仅反转画面，字幕保持可读','方向键移焦 · 确认执行 · 返回退出','倍速、字幕与离线可在本地验证'];const caption=stream?stream.captionCues.find(c=>c.from<=t&&c.to>t)?.text:cues[t<7?0:t<15?1:t<23?2:3];caps.textContent=state.subtitle?(caption||''):'';caps.hidden=!caps.textContent}if(Date.now()-lastSave>1500){lastSave=Date.now();saveProgress(media,selected().id,state.part)}}
-async function mountMedia(){const mount=document.querySelector('.bili-media-mount');if(!mount||state.busy||(shortRoute()&&(!currentShort()||!stream)))return;const v=selected();if(v.mode!=='demo'&&!stream)return;const id=v.id+':'+state.part+':'+state.offline+':'+(stream?.manifest||stream?.src||'');if(mediaID!==id){release();mediaID=id;media=document.createElement('video');media.playsInline=true;media.loop=shortRoute();media.preload='metadata';media.setAttribute('aria-label',stream?'B 站视频画面':'本地交互样片画面');media.tabIndex=-1;const expected=id;if(state.offline){try{const item=await transaction('readonly',s=>s.get(v.id));if(mediaID!==expected)return;if(!item?.blob?.size)throw Error('缓存文件不存在，请重新保存');mediaURL=URL.createObjectURL(item.blob);media.src=mediaURL}catch(e){const el=document.querySelector('#bili-media-error');if(el){el.hidden=false;el.textContent=e.message}return}}else if(!stream?.manifest)media.src=stream?.src||DEMO;media.volume=(osData?.settings?.volume??60)/100;const video=media, partAtMount=state.part;media.onended=()=>saveProgress(video,v.id,partAtMount);media.onloadedmetadata=()=>{
+function syncAudioControl(video) {
+  const control=document.querySelector('[data-bili-id="enable-sound"]');
+  if(control)control.hidden=!video.muted;
+}
+async function startMedia(video) {
+  try {
+    await video.play();
+  } catch(error) {
+    if(media!==video||!playingRoute()||error.name!=='NotAllowedError')return;
+    video.muted=true;
+    syncAudioControl(video);
+    try { await video.play(); }
+    catch { if(media===video)showShortStatus('当前浏览器需要点按播放。'); }
+  }
+}
+async function mountMedia(){const mount=document.querySelector('.bili-media-mount');if(!mount||state.busy||(shortRoute()&&(!currentShort()||!stream)))return;const v=selected();if(v.mode!=='demo'&&!stream)return;const id=v.id+':'+state.part+':'+state.offline+':'+(stream?.manifest||stream?.src||'');if(mediaID!==id){release();mediaID=id;media=document.createElement('video');media.playsInline=true;media.controls=false;media.loop=shortRoute();media.preload=autoStart?'auto':'metadata';media.setAttribute('aria-label',stream?'B 站视频画面':'本地交互样片画面');media.tabIndex=-1;const expected=id;if(state.offline){try{const item=await transaction('readonly',s=>s.get(v.id));if(mediaID!==expected)return;if(!item?.blob?.size)throw Error('缓存文件不存在，请重新保存');mediaURL=URL.createObjectURL(item.blob);media.src=mediaURL}catch(e){const el=document.querySelector('#bili-media-error');if(el){el.hidden=false;el.textContent=e.message}return}}else if(!stream?.manifest)media.src=stream?.src||DEMO;media.volume=(osData?.settings?.volume??60)/100;const video=media, partAtMount=state.part;media.onended=()=>saveProgress(video,v.id,partAtMount);media.onloadedmetadata=()=>{
  if(media!==video||!playingRoute())return;
  if(shortRoute()&&video.videoWidth>=video.videoHeight){
   release();stream=null;state.notice='此视频的实际画面不符合竖屏条件。';
@@ -1231,7 +1295,7 @@ async function mountMedia(){const mount=document.querySelector('.bili-media-moun
    if(!shorts.menu)shortToast('单击画面打开功能菜单','intro');
   }
  }
- const recent=discovery.resume(v.id,state.history);const old=recent?.parts?.[partAtMount] || ((!recent?.part||recent.part===partAtMount)?recent:null);const position=old&&!old.finished?old.position:0;if(Number.isFinite(position)&&position>0&&position<video.duration-1)video.currentTime=position;applySettings();if(autoStart){autoStart=false;video.play().catch(()=>{});}};media.ontimeupdate=updateMedia;media.onplay=updateMedia;
+ const recent=discovery.resume(v.id,state.history);const old=recent?.parts?.[partAtMount] || ((!recent?.part||recent.part===partAtMount)?recent:null);const position=old&&!old.finished?old.position:0;if(Number.isFinite(position)&&position>0&&position<video.duration-1)video.currentTime=position;applySettings();if(autoStart){autoStart=false;void startMedia(video);}};media.ontimeupdate=updateMedia;media.onplay=updateMedia;
  const playbackStatus = text => {
    const el = document.querySelector('#bili-play-status');
    if (el && media===video) el.textContent=text;
@@ -1245,7 +1309,7 @@ async function mountMedia(){const mount=document.querySelector('.bili-media-moun
  const attempt=stream;
  if(attempt&&autoStart){
   startupTimer=setTimeout(()=>{
-   if(media!==video||stream!==attempt||video.paused&&!autoStart||!active()||!playingRoute()||attempt.playMs!=null)return;
+   if(media!==video||stream!==attempt||!active()||!playingRoute()||attempt.playMs!=null)return;
    if(attempt.manifest){void watchVideo(true,true);return;}
    setMediaFailure();
   },10000);
@@ -1254,7 +1318,11 @@ async function mountMedia(){const mount=document.querySelector('.bili-media-moun
   release();stream=null;state.playError='media-timeout';state.notice='暂时无法读取此视频，请重试播放。';
   draw(shortRoute()?'short-retry':'retry-play');
  }
+ media.onloadeddata=()=>{if(media===video)document.querySelector('.bili-video-stage')?.classList.add('bili-has-frame');};
+ media.onvolumechange=()=>{if(media===video)syncAudioControl(video);};
  media.onplaying=()=>{
+  if(media!==video)return;
+  document.querySelector('.bili-video-stage')?.classList.add('bili-has-frame');
   clearTimeout(startupTimer);clearBuffer();
   if(!attempt||stream!==attempt)return;
   if(attempt.playMs==null){attempt.playMs=Math.round(performance.now()-attempt.started);attempt.captions?.();}
@@ -1263,7 +1331,7 @@ async function mountMedia(){const mount=document.querySelector('.bili-media-moun
  };
  media.onseeked=()=>{if(video.readyState>=3)clearBuffer();clearOverlay();updateMedia();};media.onpause=()=>{clearBuffer();updateMedia();saveProgress(video,v.id,partAtMount)};media.onerror=()=>{
   if(media!==video||!active()||!playingRoute())return;
-  if(stream?.manifest){if(!state.busy)void watchVideo(true, !media?.paused || autoStart);return}
+  if(stream?.manifest){if(!state.busy)void watchVideo(true,attempt?.playMs==null||!video.paused);return}
   if(stream){setMediaFailure();return}
   const el=document.querySelector('#bili-media-error');
   if(el){el.hidden=false;el.textContent='样片无法播放，请重试或检查本地缓存。'}
@@ -1274,11 +1342,16 @@ async function mountMedia(){const mount=document.querySelector('.bili-media-moun
    dashPlayer = dash;
    dash.on(window.dashjs.MediaPlayer.events.ERROR,()=>{
      if(dash!==dashPlayer || !active() || !playingRoute() || state.busy)return;
-     void watchVideo(true, !media?.paused || autoStart);
+     void watchVideo(true,stream?.playMs==null||!media?.paused);
    });
    dash.updateSettings({streaming:{buffer:{initialBufferLevel:.5,bufferTimeDefault:4},abr:{initialBitrate:{video:100},limitBitrateByPortal:true}}});
    dash.initialize(media,stream.manifest,false);
  }
+ if(media?.readyState>=2) {
+  document.querySelector('.bili-video-stage')?.classList.add('bili-has-frame');
+  if(!media.paused)showShortStatus('');
+ }
+ if(media)syncAudioControl(media);
  applySettings()}
 const content=osContent;osContent=function(){return active()?render():content()};
 const baseRender=renderOS;renderOS=function(){if(media?.isConnected)media.remove();if(!active()||!playingRoute())media?.pause?.();baseRender();if(active()){if(state.panel){const sheet=document.querySelector('.bili-sheet');if(sheet){document.querySelector('.bili-app').append(sheet.parentElement);document.querySelector('.bili-body').inert=true;window.LegoGamepad?.refreshFocus(false)}}const body=scrollArea();
@@ -1352,7 +1425,7 @@ const click=osClick;osClick=async function(e){const b=e.target.closest('[data-bi
   return shortMenu(true);
  }
  if(id==='short-prev'||id==='short-next'||id==='short-skip')return moveShort(id==='short-prev'?-1:1);
- if(id==='short-retry')return watchVideo(false,true);
+ if(id==='short-retry')return watchVideo(false,true,true);
  if(id==='short-reload')return moveShort(1);
  const reaction=shortActions.find(action=>action[0]===id);
  if(reaction)return shortAction(reaction,b);
@@ -1449,8 +1522,9 @@ const click=osClick;osClick=async function(e){const b=e.target.closest('[data-bi
  if(id==='toggle'&&media?.tagName==='VIDEO'){try{if(media.paused)await media.play();else media.pause();updateMedia()}catch{state.notice='播放被浏览器阻止，请再次确认播放。';const el=document.querySelector('#bili-media-error');if(el){el.hidden=false;el.textContent=state.notice}}return}if(id==='rewind'||id==='forward'){skip(id);return}
  if(id==='fullscreen'){setImmersive(!immersive);return}
 
- if(id==='retry-play')return watchVideo(false,true);
- if(id.startsWith('offline:')){const item=samples.find(v=>v.id===id.slice(8));if(!item)return;state.selected=item;state.offline=true;state.part=1;go('player');return}if(id.startsWith('remove:')){await transaction('readwrite',s=>s.delete(id.slice(7)));await refreshCache();draw();return}
+ if(id==='enable-sound'&&media?.tagName==='VIDEO'){media.muted=false;focus(shortRoute()?'short-stage':'toggle');syncAudioControl(media);return;}
+ if(id==='retry-play')return watchVideo(false,true,true);
+ if(id.startsWith('offline:')){const item=samples.find(v=>v.id===id.slice(8));if(!item)return;state.selected=item;state.offline=true;state.part=1;autoStart=true;go('player');return}if(id.startsWith('remove:')){await transaction('readwrite',s=>s.delete(id.slice(7)));await refreshCache();draw();return}
 };
 function changePart(part) {
   state.panel='';

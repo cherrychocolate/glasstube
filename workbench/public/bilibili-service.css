@@ -284,3 +284,8 @@
 .os-display .bili-shorts-nav:not([hidden])+.bili-shorts-view .bili-short-toasts{top:84px}
 .os-display .bili-short-toast{width:max-content;max-width:100%;margin:0;padding:7px 14px;border-radius:999px;background:#fb7299;color:#17090e;font-size:15px;font-weight:600;text-align:center}
 .os-display .bili-short-toast:empty{display:none}
+.os-display .bili-play-poster{z-index:1}
+.os-display .bili-play-poster .bili-cover svg,.os-display .bili-has-frame .bili-play-poster{display:none}
+.os-display .bili-app button.bili-enable-sound{position:absolute;z-index:3;top:12px;right:12px;min-height:34px;padding:5px 12px;border-radius:999px;background:#161419df!important;font-size:14px}
+.os-display .bili-app button.bili-enable-sound[hidden]{display:none}
+.os-display .bili-shorts button.bili-enable-sound{top:76px}

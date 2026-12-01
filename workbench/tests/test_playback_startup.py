@@ -16,6 +16,11 @@ class PlaybackStartupTests(TestCase):
   with patch.object(b,'_request',side_effect=[[{'page':1,'cid':42}],{'format':'mp4','durl':[{'url':HOST+'video.mp4'}]}]) as request:
    self.assertIn('src',b.playback(query))
    self.assertEqual([c.args[0] for c in request.call_args_list],['x/player/pagelist','x/player/playurl'])
+ def test_explicit_retry_refreshes_play_url_without_reloading_parts(self):
+  query={'id':['BV1xx411c7mD'],'format':['mp4'],'refresh':['1']}
+  with patch.object(b,'_request',side_effect=[[{'page':1,'cid':42}],{'format':'mp4','durl':[{'url':HOST+'video.mp4'}]}]) as request:
+   self.assertIn('src',b.playback(query))
+   self.assertEqual([call.kwargs for call in request.call_args_list],[{}, {'fresh':True}])
  def test_signed_manifest_keeps_lowest_compatible_tracks(self):
   def track(rate,codec):
    return {'bandwidth':rate,'baseUrl':HOST+str(rate),'codecs':codec,

@@ -38,10 +38,10 @@ def bilibili(endpoint):
         headers = {'Content-Type': upstream.headers.get_content_type(),
                    'Cache-Control': 'private, no-store',
                    'X-Content-Type-Options': 'nosniff'}
-        for name in ('Content-Length', 'Content-Range', 'Accept-Ranges'):
+        for name in ('Content-Length', 'Content-Range', 'Accept-Ranges', 'Server-Timing'):
             if name in upstream.headers:
                 headers[name] = upstream.headers[name]
-        response = Response(iter(lambda: upstream.read(128 * 1024), b''), status=status, headers=headers)
+        response = Response(connector.media_chunks(upstream), status=status, headers=headers)
         response.call_on_close(upstream.close)
         return response
 

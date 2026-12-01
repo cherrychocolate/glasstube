@@ -1,8 +1,9 @@
 """Read-only Bilibili adapter for public videos and explicitly connected accounts."""
 import html,json,re,time,threading,urllib.request,urllib.parse,urllib.error
-import base64, hmac, os, secrets, shutil, unicodedata, zlib
+import base64, hmac, os, secrets, io, unicodedata, zlib
 from concurrent.futures import ThreadPoolExecutor
 import xml.etree.ElementTree as ET
+from email.message import Message
 import bilibili_session
 _CACHE={};_LOCK=threading.Lock()
 class BiliUnavailable(Exception):
@@ -230,6 +231,7 @@ def search_feed(raw_query):
 def route(path,query):
  if path=='/api/bilibili/capabilities':return {'provider':'guest-readonly','accountConnected':False,'discovery':True,'search':True,'detail':True,'playback':'public-dash-mp4-with-embed-fallback','nativeControls':False,'offline':False,'reason':'官方嵌入的跨域媒体控制未获可用协议；本地样片可验证焦点、镜像、倍速、字幕和离线。'}
  if path=='/api/bilibili/play':return playback(query)
+ if path=='/api/bilibili/captions':return {'captionCues':caption_cues(part_params(query))}
  if path=='/api/bilibili/danmaku':return danmaku(query)
  if path=='/api/bilibili/parts':
   ident=video_id(query)
@@ -251,6 +253,8 @@ def route(path,query):
 
 # Only video URLs returned by Bilibili for the requested public video are eligible.
 _media = {}
+_prefix = {}
+_prefix_locks = tuple(threading.Lock() for _ in range(16))
 _media_lock = threading.Lock()
 _SIGNING_KEY = os.environ.get('GLASSTUBE_PLAYBACK_SECRET', '').encode()
 
@@ -297,19 +301,19 @@ def approved_url(url, subtitle=False):
   return False
 
 
-def media_url(url):
+def media_url(url, prefix_end=-1):
  if not approved_url(url):
   raise BiliUnavailable('此视频的媒体地址暂不受支持。')
  if _SIGNING_KEY:
-  return '/api/bilibili/media?token='+_playback_token('media',url.encode())
+  return '/api/bilibili/media?token='+_playback_token('media',json.dumps([url,prefix_end],separators=(',',':')).encode())
  token = secrets.token_urlsafe(24)
  with _media_lock:
   now = time.monotonic()
-  for old in [key for key, (expiry, _) in _media.items() if expiry < now]:
+  for old in [key for key, (expiry, _, _) in _media.items() if expiry < now]:
    del _media[old]
   if len(_media) >= 100:
    _media.pop(next(iter(_media)))
-  _media[token] = (now + 1800, url)
+  _media[token] = (now + 1800, url, prefix_end)
  return '/api/bilibili/media?token=' + token
 
 
@@ -324,26 +328,31 @@ def dash_manifest(info):
   return None
  mpd = Element('MPD', xmlns='urn:mpeg:dash:schema:mpd:2011', type='static',
                profiles='urn:mpeg:dash:profile:isoff-on-demand:2011',
-               mediaPresentationDuration=f'PT{duration}S', minBufferTime='PT2S')
+               mediaPresentationDuration=f'PT{duration}S', minBufferTime='PT0.5S')
  period = SubElement(mpd, 'Period', start='PT0S')
  for kind, codec in [('video','avc1.'), ('audio','mp4a.')]:
+  tracks = {}
   for track in dash.get(kind) or []:
    url = track.get('baseUrl') or track.get('base_url')
-   if not isinstance(url,str) or not approved_url(url) or not str(track.get('codecs','')).startswith(codec):
+   code = str(track.get('codecs',''))
+   if not isinstance(url,str) or not approved_url(url) or not code.startswith(codec):
     continue
    segment = track.get('SegmentBase') or {}
    init, index = segment.get('Initialization',''), segment.get('indexRange','')
-   if not all(re.fullmatch(r'[0-9]+-[0-9]+', x) for x in (init,index)):
+   if not all(isinstance(x,str) and re.fullmatch(r'[0-9]{1,12}-[0-9]{1,12}',x) for x in (init,index)):
     continue
-   adaptation = SubElement(period,'AdaptationSet', contentType=kind, mimeType=kind+'/mp4')
-   rep = SubElement(adaptation,'Representation', id=kind, codecs=track['codecs'],
-                    bandwidth=str(int(track.get('bandwidth') or 128000)))
-   SubElement(rep,'BaseURL').text = media_url(url)
-   base = SubElement(rep,'SegmentBase',indexRange=index)
-   SubElement(base,'Initialization',range=init)
-   break
-  else:
+   bw = int(track.get('bandwidth') or 128000)
+   if bw>0:tracks.setdefault(bw,(url,code,init,index))
+  if not tracks:
    return None
+  adaptation = SubElement(period,'AdaptationSet',contentType=kind,mimeType=kind+'/mp4')
+  for i,bw in enumerate(sorted(tracks)[:3 if kind=='video' else 1]):
+   url,code,init,index=tracks[bw]
+   rep=SubElement(adaptation,'Representation',id=kind+str(i),codecs=code,bandwidth=str(bw))
+   prefix_end=max(int(init.split('-')[1]),int(index.split('-')[1]))
+   SubElement(rep,'BaseURL').text=media_url(url,prefix_end)
+   base=SubElement(rep,'SegmentBase',indexRange=index)
+   SubElement(base,'Initialization',range=init)
  payload = tostring(mpd, encoding='utf-8')
  if _SIGNING_KEY:
   return '/api/bilibili/manifest?token='+_playback_token('manifest',payload)
@@ -460,6 +469,10 @@ def playback(query):
   if info.get('is_preview') or info.get('is_drm') or len(videos) != 1 or 'mp4' not in str(info.get('format', '')).lower():
    raise BiliUnavailable('此视频暂无可直接播放的公开媒体。','no-stream')
   source = {'src':media_url(videos[0].get('url','')), 'quality':info.get('quality')}
+ return {**source, 'offline': False}
+
+
+def caption_cues(params):
  captions = []
  try:
   meta = _request('x/player/v2', params)
@@ -478,17 +491,67 @@ def playback(query):
     break
  except (BiliUnavailable, ValueError, OSError, KeyError, TypeError):
   pass
- return {**source, 'captionCues': captions, 'offline': False}
+ return captions
+
+
+def _media_target(token):
+ if _SIGNING_KEY:
+  payload=_playback_payload('media',token)
+  if not payload:return '',-1
+  # Old signed tokens remain playable until they expire.
+  if payload.startswith(b'https://'):return payload.decode(),-1
+  try:
+   url,end=json.loads(payload)
+   if isinstance(url,str) and type(end) is int:return url,end
+  except (ValueError,TypeError):pass
+  return '',-1
+ with _media_lock:entry=_media.get(token)
+ return entry[1:] if entry and entry[0]>=time.monotonic() else ('',-1)
+
+
+def _prefix_response(token,url,end,headers,byte_range):
+ match=re.fullmatch(r'bytes=(\d+)-(\d+)',byte_range or '')
+ if not match or not 0<=end<16384:return None
+ lo,hi=map(int,match.groups())
+ if not 0<=lo<=hi<=end:return None
+ started=time.perf_counter()
+ # Best effort on a warm worker. The token remains self-contained on serverless.
+ with _prefix_locks[hash(token)%len(_prefix_locks)]:
+  with _media_lock:
+   entry=_prefix.get(token)
+   hit=bool(entry and entry[0]>time.monotonic())
+  if not hit:
+   try:
+    req=urllib.request.Request(url,headers={**headers,'Range':f'bytes=0-{end}'})
+    with bilibili_session._opener.open(req,timeout=3) as upstream:
+     content=re.fullmatch(r'bytes 0-(\d+)/(\d+)',upstream.headers.get('Content-Range',''))
+     mime=upstream.headers.get_content_type()
+     if upstream.status!=206 or not content or int(content[1])!=end or not _media_type(mime):return None
+     payload=upstream.read(end+1)
+     if len(payload)!=end+1:return None
+     entry=(time.monotonic()+60,payload,content[2],mime)
+    with _media_lock:
+     if len(_prefix)>=100 and token not in _prefix:_prefix.pop(next(iter(_prefix)))
+     _prefix[token]=entry
+   except OSError:return None
+ _,payload,total,mime=entry
+ response=io.BytesIO(payload[lo:hi+1])
+ response.headers=Message()
+ response.headers['Content-Type']=mime
+ response.headers['Content-Range']=f'bytes {lo}-{hi}/{total}'
+ response.headers['Content-Length']=str(hi-lo+1)
+ response.headers['Accept-Ranges']='bytes'
+ response.headers['Server-Timing']=f'{"prefix_cache" if hit else "prefix_fetch"};dur={(time.perf_counter()-started)*1000:.1f}'
+ response.status=206
+ return response
+
+
+def _media_type(mime):
+ return mime in ('video/mp4','audio/mp4','application/octet-stream')
 
 
 def open_media(token, byte_range):
- if _SIGNING_KEY:
-  payload = _playback_payload('media', token)
-  url = payload.decode() if payload else ''
- else:
-  with _media_lock:
-   entry = _media.get(token)
-  url = entry[1] if entry and entry[0]>=time.monotonic() else ''
+ url,end=_media_target(token)
  if not approved_url(url):
   return None, '播放地址已过期，请重新打开视频。', 404
  headers = {'Referer':'https://www.bilibili.com/', 'User-Agent':'Mozilla/5.0'}
@@ -496,14 +559,26 @@ def open_media(token, byte_range):
   if not re.fullmatch(r'bytes=(?:\d{1,12}-\d{0,12}|-\d{1,12})', byte_range):
    return None, '无效的播放范围。', 416
   headers['Range'] = byte_range
+  prefix=_prefix_response(token,url,end,headers,byte_range)
+  if prefix:return prefix,None,206
+ started=time.perf_counter()
  try:
   response = bilibili_session._opener.open(urllib.request.Request(url, headers=headers), timeout=12)
  except OSError:
   return None, '媒体暂时不可用。', 502
- if response.status not in (200,206) or response.headers.get_content_type() not in ('video/mp4','audio/mp4','application/octet-stream'):
+ if response.status not in (200,206) or not _media_type(response.headers.get_content_type()):
   response.close()
   return None, '此媒体格式暂不支持。', 502
+ response.headers['Server-Timing']=f'cdn_headers;dur={(time.perf_counter()-started)*1000:.1f}'
  return response, None, response.status
+
+
+def media_chunks(response):
+ read=getattr(response,'read1',response.read)
+ try:
+  while chunk:=read(32768):yield chunk
+ finally:
+  response.close()
 
 
 def serve_media(handler, query):
@@ -514,12 +589,12 @@ def serve_media(handler, query):
   handler.send_response(response.status)
   handler.send_header('Content-Type', response.headers.get_content_type())
   handler.send_header('X-Content-Type-Options', 'nosniff')
-  for key in ('Content-Length', 'Content-Range', 'Accept-Ranges'):
+  for key in ('Content-Length', 'Content-Range', 'Accept-Ranges','Server-Timing'):
    if response.headers.get(key):
     handler.send_header(key, response.headers[key])
   handler.end_headers()
   try:
-   shutil.copyfileobj(response, handler.wfile, 128 * 1024)
+   for chunk in media_chunks(response):handler.wfile.write(chunk)
   except (OSError, ConnectionError):
    pass
 

@@ -181,7 +181,8 @@ async function detail(id, direct = false, recommendation, replace = false) {
   autoStart = direct;
   draw(direct ? 'toggle' : 'watch');
   if (item.mode !== 'official') return;
-  const gen = ++generation;
+  if(direct)void watchVideo(false,true);
+  const gen = direct?generation:++generation;
   const q = encodeURIComponent(id);
   request('related?id='+q).then(result => {
     if (selected().id !== id || !['detail','player'].includes(state.route)) return;
@@ -199,13 +200,12 @@ async function detail(id, direct = false, recommendation, replace = false) {
   if (gen !== generation) return;
   const next = {...state.selected, ...(metadata.value?.item || {})};
   if (parts.value?.parts?.length) next.parts = parts.value.parts;
-  if (!next.parts?.some(part => part.page === state.part)) state.part = 1;
+  if (!direct&&!next.parts?.some(part => part.page === state.part)) state.part = 1;
   if (discovery.find(id) && metadata.value?.item) {
     try { discovery.remember(next, {title: item.title === id ? '' : item.title}); } catch { /* Read-only browsing remains usable. */ }
   }
   state.selected = next;
-  if(direct)return watchVideo(false,true);
-  draw();
+  if(!direct)draw();
 }
 const shortRoute = () => state.route==='shorts';
 const playingRoute = () => state.route==='player'||shortRoute();
@@ -441,6 +441,7 @@ document.addEventListener('keyup',event=>{
 let autoStart = false;
 let immersive = false;
 let playbackCooldownUntil = 0;
+let startupTimer;
 async function watchVideo(preferMp4 = false, autoplay = false) {
   if (!playingRoute()) go('player',false);
   else remember();
@@ -451,10 +452,12 @@ async function watchVideo(preferMp4 = false, autoplay = false) {
   state.playError = '';
   if (selected().mode === 'demo') { draw('toggle'); return; }
   const gen = ++generation;
+  const started=performance.now();
+  const address='id='+encodeURIComponent(selected().id)+'&page='+state.part;
   state.busy = true;
   draw();
   try {
-    const path='play?id='+encodeURIComponent(selected().id)+'&page='+state.part+
+    const path='play?'+address+
       ((preferMp4||!window.dashjs||!window.MediaSource)?'&format=mp4':'');
     const cooldown=Math.ceil((playbackCooldownUntil-Date.now())/1000);
     if(cooldown>0) throw Object.assign(Error('B 站请求过于频繁，请在 '+cooldown+' 秒后重试。'),{reason:'rate-limited'});
@@ -468,7 +471,10 @@ async function watchVideo(preferMp4 = false, autoplay = false) {
       result=await request(path);
     }
     if (gen === generation) {
-      stream = result;
+      const next=stream={...result,captionCues:[],started,sourceMs:Math.round(performance.now()-started)};
+      next.captions=()=>{
+       request('captions?'+address).then(r=>{if(stream===next){next.captionCues=r.captionCues||[];updateMedia();}}).catch(()=>{});
+      };
       discovery.remember(selected());
     }
   } catch (error) {
@@ -1111,7 +1117,7 @@ function player() {
     <div class="bili-watch-info"><h1>${H(heading)}</h1><p>${H(video.author)}${video.topic?' · '+H(video.topic):''}</p></div>
     ${controls}
     <p id="bili-danmaku-status" role="status"></p>
-    ${!native && !state.busy?`<div class="bili-play-recovery"><span role="status">${H(state.notice||'暂时无法加载播放源。')}</span>${button('retry-play','重试播放','data-focus-default')}</div>`:''}
+    ${!native && !state.busy?`<div class="bili-play-recovery"><span role="status">${H(state.notice||'暂时无法加载播放源。')}</span>${button('retry-play','重试播放','data-focus-default')}<a data-bili-id="open-bilibili" href="https://www.bilibili.com/video/${H(video.id)}" target="_blank" rel="noopener noreferrer">在 B 站播放 ↗</a></div>`:''}
     <p id="bili-media-error" class="bili-alert" role="status" hidden></p>
      ${episodeShelf(video)}
     ${video.description?`<p class="bili-watch-description">${H(video.description)}</p>`:''}
@@ -1176,7 +1182,7 @@ function saveProgress(video,id,part) {
 window.addEventListener('pagehide',()=>{
   if(playingRoute() && !state.busy && media?.tagName==='VIDEO')saveProgress(media,selected().id,state.part);
 });
-function release(){clearOverlay();if(dashPlayer){const previous=dashPlayer;dashPlayer=null;previous.reset()}media?.pause?.();if(mediaURL)URL.revokeObjectURL(mediaURL);mediaURL='';media=null;mediaID=''}
+function release(){clearTimeout(startupTimer);clearOverlay();if(dashPlayer){const previous=dashPlayer;dashPlayer=null;previous.reset()}media?.pause?.();if(mediaURL)URL.revokeObjectURL(mediaURL);mediaURL='';media=null;mediaID=''}
 function applySettings(){if(!media||media.tagName!=='VIDEO')return;media.playbackRate=state.rate;media.classList.toggle('bili-mirrored',state.mirror);for(const track of media.textTracks)track.mode='hidden';updateMedia()}
 function updateMedia(){if(!active()||!playingRoute()||state.busy||!media||media.tagName!=='VIDEO')return;const t=media.currentTime||0;const bar=document.querySelector('#bili-progress-bar');if(bar)bar.value=Number.isFinite(media.duration)&&media.duration>0?t/media.duration:0;const timer=document.querySelector('#bili-time');if(timer)timer.textContent=time(t)+' / '+time(media.duration||selected().duration||30);const play=document.querySelector('[data-bili-id="toggle"]');if(play&&play.dataset.paused!==String(media.paused)){play.dataset.paused=String(media.paused);play.innerHTML=icon(media.paused?'play':'pause');play.title=media.paused?'播放':'暂停'}updateOverlay();const caps=document.querySelector('#bili-captions');if(caps){const cues=['本地交互样片 · 非 B 站视频','镜像仅反转画面，字幕保持可读','方向键移焦 · 确认执行 · 返回退出','倍速、字幕与离线可在本地验证'];const caption=stream?stream.captionCues.find(c=>c.from<=t&&c.to>t)?.text:cues[t<7?0:t<15?1:t<23?2:3];caps.textContent=state.subtitle?(caption||''):'';caps.hidden=!caps.textContent}if(Date.now()-lastSave>1500){lastSave=Date.now();saveProgress(media,selected().id,state.part)}}
 async function mountMedia(){const mount=document.querySelector('.bili-media-mount');if(!mount||state.busy||(shortRoute()&&(!currentShort()||!stream)))return;const v=selected();if(v.mode!=='demo'&&!stream)return;const id=v.id+':'+state.part+':'+state.offline+':'+(stream?.manifest||stream?.src||'');if(mediaID!==id){release();mediaID=id;media=document.createElement('video');media.playsInline=true;media.loop=shortRoute();media.preload='metadata';media.setAttribute('aria-label',stream?'B 站视频画面':'本地交互样片画面');media.tabIndex=-1;const expected=id;if(state.offline){try{const item=await transaction('readonly',s=>s.get(v.id));if(mediaID!==expected)return;if(!item?.blob?.size)throw Error('缓存文件不存在，请重新保存');mediaURL=URL.createObjectURL(item.blob);media.src=mediaURL}catch(e){const el=document.querySelector('#bili-media-error');if(el){el.hidden=false;el.textContent=e.message}return}}else if(!stream?.manifest)media.src=stream?.src||DEMO;media.volume=(osData?.settings?.volume??60)/100;const video=media, partAtMount=state.part;media.onended=()=>saveProgress(video,v.id,partAtMount);media.onloadedmetadata=()=>{
@@ -1192,7 +1198,7 @@ async function mountMedia(){const mount=document.querySelector('.bili-media-moun
    if(!shorts.menu)shortToast('单击画面打开功能菜单','intro');
   }
  }
- const recent=discovery.resume(v.id,state.history);const old=recent?.parts?.[partAtMount] || ((!recent?.part||recent.part===partAtMount)?recent:null);const position=old&&!old.finished?old.position:0;video.currentTime=Number.isFinite(position)&&position<video.duration-1?position:0;applySettings();if(autoStart){autoStart=false;video.play().catch(()=>{});}};media.ontimeupdate=updateMedia;media.onplay=updateMedia;
+ const recent=discovery.resume(v.id,state.history);const old=recent?.parts?.[partAtMount] || ((!recent?.part||recent.part===partAtMount)?recent:null);const position=old&&!old.finished?old.position:0;if(Number.isFinite(position)&&position>0&&position<video.duration-1)video.currentTime=position;applySettings();if(autoStart){autoStart=false;video.play().catch(()=>{});}};media.ontimeupdate=updateMedia;media.onplay=updateMedia;
  const playbackStatus = text => {
    const el = document.querySelector('#bili-play-status');
    if (el && media===video) el.textContent=text;
@@ -1203,11 +1209,29 @@ async function mountMedia(){const mount=document.querySelector('.bili-media-moun
    clearTimeout(bufferTimer);
    bufferTimer=setTimeout(()=>{if(!video.paused)playbackStatus('正在缓冲');},400);
  };
- media.onplaying=clearBuffer;
+ const attempt=stream;
+ if(attempt&&autoStart){
+  startupTimer=setTimeout(()=>{
+   if(media!==video||stream!==attempt||video.paused&&!autoStart||!active()||!playingRoute()||attempt.playMs!=null)return;
+   if(attempt.manifest){void watchVideo(true,true);return;}
+   setMediaFailure();
+  },10000);
+ }
+ function setMediaFailure(){
+  release();stream=null;state.playError='media-timeout';state.notice='暂时无法读取此视频，可以重试或在 B 站继续。';
+  draw(shortRoute()?'short-retry':'retry-play');
+ }
+ media.onplaying=()=>{
+  clearTimeout(startupTimer);clearBuffer();
+  if(!attempt||stream!==attempt)return;
+  if(attempt.playMs==null){attempt.playMs=Math.round(performance.now()-attempt.started);attempt.captions?.();}
+  const live=document.querySelector('.bili-media-mount');
+  if(live)Object.assign(live.dataset,{sourceMs:attempt.sourceMs,playMs:attempt.playMs});
+ };
  media.onseeked=()=>{if(video.readyState>=3)clearBuffer();clearOverlay();updateMedia();};media.onpause=()=>{clearBuffer();updateMedia();saveProgress(video,v.id,partAtMount)};media.onerror=()=>{
   if(media!==video||!active()||!playingRoute())return;
   if(stream?.manifest){if(!state.busy)void watchVideo(true, !media?.paused || autoStart);return}
-  if(stream){release();stream=null;state.notice='暂时无法读取此视频，请重试播放。';draw(shortRoute()?'short-retry':'retry-play');return}
+  if(stream){setMediaFailure();return}
   const el=document.querySelector('#bili-media-error');
   if(el){el.hidden=false;el.textContent='样片无法播放，请重试或检查本地缓存。'}
  };}
@@ -1219,6 +1243,7 @@ async function mountMedia(){const mount=document.querySelector('.bili-media-moun
      if(dash!==dashPlayer || !active() || !playingRoute() || state.busy)return;
      void watchVideo(true, !media?.paused || autoStart);
    });
+   dash.updateSettings({streaming:{buffer:{initialBufferLevel:.5,bufferTimeDefault:4},abr:{initialBitrate:{video:100},limitBitrateByPortal:true}}});
    dash.initialize(media,stream.manifest,false);
  }
  applySettings()}

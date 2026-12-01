@@ -173,7 +173,7 @@ async function detail(id, direct = false, recommendation, replace = false) {
   } else {
     go(direct ? 'player' : 'detail', false);
   }
-  state.selected = {...item};
+  const selection = state.selected = {...item};
   state.part = discovery.resume(id,state.history)?.part || 1;
   state.offline = false;
   stream = null;
@@ -182,10 +182,9 @@ async function detail(id, direct = false, recommendation, replace = false) {
   draw(direct ? 'toggle' : 'watch');
   if (item.mode !== 'official') return;
   if(direct)void watchVideo(false,true);
-  const gen = direct?generation:++generation;
   const q = encodeURIComponent(id);
   request('related?id='+q).then(result => {
-    if (selected().id !== id || !['detail','player'].includes(state.route)) return;
+    if (selected()!==selection || !['detail','player'].includes(state.route)) return;
     state.selected.related = result.items;
     const track = document.querySelector('#bili-related');
     if (track && result.items.length) {
@@ -196,16 +195,31 @@ async function detail(id, direct = false, recommendation, replace = false) {
         focused : document.querySelector('#bili-related [data-bili-id]')?.dataset.biliId || 'back');
     }
   }).catch(() => {});
-  const [metadata, parts] = await Promise.allSettled([request('video?id='+q), request('parts?id='+q)]);
-  if (gen !== generation) return;
-  const next = {...state.selected, ...(metadata.value?.item || {})};
-  if (parts.value?.parts?.length) next.parts = parts.value.parts;
-  if (!direct&&!next.parts?.some(part => part.page === state.part)) state.part = 1;
-  if (discovery.find(id) && metadata.value?.item) {
-    try { discovery.remember(next, {title: item.title === id ? '' : item.title}); } catch { /* Read-only browsing remains usable. */ }
-  }
-  state.selected = next;
-  if(!direct)draw();
+  const syncDetails = () => {
+    if (selected()!==selection || !['detail','player'].includes(state.route)) return false;
+    if (state.route==='player') updatePlayerDetails();
+    else draw();
+    return true;
+  };
+  let confirmedParts;
+  const metadata = request('video?id='+q).then(result=>{
+    if (selected()!==selection || !result.item) return;
+    Object.assign(selection,result.item);
+    if (confirmedParts) selection.parts=confirmedParts;
+    if (syncDetails() && discovery.find(id)) {
+      try { discovery.remember(selection, {title: item.title === id ? '' : item.title}); } catch { /* Read-only browsing remains usable. */ }
+    }
+  }).catch(()=>{});
+  const parts = request('parts?id='+q).then(result=>{
+    if (selected()!==selection || !result.parts?.length) return;
+    confirmedParts=selection.parts=result.parts;
+    if (!selection.parts.some(part=>part.page===state.part)) {
+      state.part=1;
+      if(state.route==='player')void watchVideo(false,true);
+    }
+    syncDetails();
+  }).catch(()=>{});
+  await Promise.all([metadata,parts]);
 }
 const shortRoute = () => state.route==='shorts';
 const playingRoute = () => state.route==='player'||shortRoute();
@@ -1085,12 +1099,31 @@ function episodeShelf(video) {
 function recommendationShelf() {
   return videoShelf('接下来播放', relatedVideos(), 'related:', 'bili-related');
 }
+function watchTitle(video) {
+  const part = video.parts?.find(item => item.page === state.part);
+  return part && video.parts.length > 1 ? 'P'+state.part+' · '+part.title : video.title;
+}
+function updatePlayerDetails() {
+  const video=selected();
+  const title=document.querySelector('.bili-watch-info h1');
+  if(title)title.textContent=watchTitle(video);
+  const shelf=document.querySelector('#bili-watch-episodes');
+  if(!shelf)return;
+  const markup=episodeShelf(video);
+  if(shelf.innerHTML===markup)return;
+  const oldTrack=shelf.querySelector('.bili-episode-track');
+  const scroll=oldTrack?.scrollLeft||0;
+  const focused=shelf.contains(document.activeElement)?document.activeElement.dataset.biliId:null;
+  shelf.innerHTML=markup;
+  const newTrack=shelf.querySelector('.bili-episode-track');
+  if(newTrack)newTrack.scrollLeft=scroll;
+  if(focused && !state.panel)focus(focused);
+}
 function player() {
   const video = selected();
   const demo = video.mode === 'demo';
   const native = demo || !!stream;
-  const part = video.parts?.find(item => item.page === state.part);
-  const heading = part && video.parts.length > 1 ? 'P'+state.part+' · '+part.title : video.title;
+  const heading = watchTitle(video);
   const transportState = native ? '' : 'disabled';
   const controls = `
     <div class="bili-transport" aria-label="播放控制">
@@ -1117,9 +1150,9 @@ function player() {
     <div class="bili-watch-info"><h1>${H(heading)}</h1><p>${H(video.author)}${video.topic?' · '+H(video.topic):''}</p></div>
     ${controls}
     <p id="bili-danmaku-status" role="status"></p>
-    ${!native && !state.busy?`<div class="bili-play-recovery"><span role="status">${H(state.notice||'暂时无法加载播放源。')}</span>${button('retry-play','重试播放','data-focus-default')}<a data-bili-id="open-bilibili" href="https://www.bilibili.com/video/${H(video.id)}" target="_blank" rel="noopener noreferrer">在 B 站播放 ↗</a></div>`:''}
+    ${!native && !state.busy?`<div class="bili-play-recovery"><span role="status">${H(state.notice||'暂时无法加载播放源。')}</span>${button('retry-play','重试播放','data-focus-default')}</div>`:''}
     <p id="bili-media-error" class="bili-alert" role="status" hidden></p>
-     ${episodeShelf(video)}
+     <div id="bili-watch-episodes">${episodeShelf(video)}</div>
     ${video.description?`<p class="bili-watch-description">${H(video.description)}</p>`:''}
     ${recommendationShelf()}`;
 }
@@ -1218,7 +1251,7 @@ async function mountMedia(){const mount=document.querySelector('.bili-media-moun
   },10000);
  }
  function setMediaFailure(){
-  release();stream=null;state.playError='media-timeout';state.notice='暂时无法读取此视频，可以重试或在 B 站继续。';
+  release();stream=null;state.playError='media-timeout';state.notice='暂时无法读取此视频，请重试播放。';
   draw(shortRoute()?'short-retry':'retry-play');
  }
  media.onplaying=()=>{

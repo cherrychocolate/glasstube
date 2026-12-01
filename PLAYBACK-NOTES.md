@@ -2,7 +2,7 @@
 
 Scope: Bilibili playback path in the device workbench and the root YouTube demo. The Bilibili static prototype, discovery/search/account routes, focus behavior and deployment configuration are unchanged.
 
-- Bilibili starts resolving the source while details, parts and related videos load. Subtitle requests start after the player reports playback. DASH starts at the lowest available compatible tier and can adapt. If DASH fails, the existing MP4 attempt remains; the watch screen provides retry and an official-site link.
+- Bilibili starts resolving the source while details, parts and related videos load. Subtitle requests start after the player reports playback. DASH starts at the lowest available compatible tier and can adapt. If DASH fails, the existing MP4 attempt remains; the watch screen provides an in-app retry.
 - Both local and Flask media handlers use smaller streaming reads. A warm process can reuse a verified, size-limited initialization prefix for the subsequent DASH index request. Signed tokens remain independently verifiable by every worker; prefix cache hits across workers are not guaranteed.
 - YouTube warms the IFrame SDK on video intent and creates the playback frame without waiting for the SDK. Embedded playback still obeys browser and YouTube restrictions. Timeout, autoplay blocks and platform errors have retry and official-site options.
 

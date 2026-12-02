@@ -284,3 +284,37 @@
 .os-display .bili-shorts-nav:not([hidden])+.bili-shorts-view .bili-short-toasts{top:84px}
 .os-display .bili-short-toast{width:max-content;max-width:100%;margin:0;padding:7px 14px;border-radius:999px;background:#fb7299;color:#17090e;font-size:15px;font-weight:600;text-align:center}
 .os-display .bili-short-toast:empty{display:none}
+
+/* Waveguide glass: the lens stays clear; only components emit a pale tint. */
+:root {
+  --video-glass: var(--optic-surface, rgb(244 249 255 / 19%));
+  --video-glass-tray: var(--optic-tray, rgb(244 249 255 / 23%));
+  --video-glass-blur: var(--optic-blur, blur(5px) saturate(1.08));
+  --video-glass-halo: var(--optic-halo, 0 1px 2px #16243e, 0 2px 8px #16243eba);
+}
+
+/* No app-sized paint, including the short-video and immersive containers. */
+body .os-display .bili-app,
+body .os-display .bili-app:is(.bili-browsing,.bili-watching,.bili-immersive),
+body .os-display .bili-app :is(.bili-body,.bili-browse-scroll,.bili-shorts-view,.bili-shorts-nav,.bili-scrim) { background: transparent !important; }
+body .os-display .bili-browse-hints,
+body .os-display .bili-short-toasts { display: none; }
+
+body .os-display .bili-app :is(.bili-section-bar,.bili-video-stage,.bili-transport,.bili-sheet,.bili-short-menu,
+  .bili-short-info,.bili-short-speed,.bili-cover small,.bili-cover-parts,.bili-captions,.bili-play-status,.bili-hero-copy,.bili-watch-later,
+  .bili-search-box input,.bili-glass-chips button,.bili-part,.bili-alert,
+  .bili-card,.bili-episode-card,.bili-account-row,.bili-topic-tile,.bili-search-person,.bili-play-recovery) {
+  background: var(--video-glass) !important;
+  backdrop-filter: var(--video-glass-blur);
+}
+body .os-display .bili-app :is(.bili-stage-fallback,.bili-media-mount,.bili-media-mount video) { background: transparent; }
+body .os-display .bili-app :is(.bili-transport,.bili-short-menu) button,
+body .os-display .bili-app :is(.bili-transport,.bili-short-menu) button svg { background: transparent !important; }
+body .os-display .bili-app :is(.bili-card,.bili-topic-tile,.bili-glass-chips button,.bili-part):is(:focus,.device-focus) {
+  background: var(--video-glass-tray) !important;
+}
+body .os-display .bili-app :is(.bili-head,.bili-watch-heading,.bili-watch-info,.bili-video-card,.bili-short-info,.bili-section-bar) {
+  text-shadow: var(--video-glass-halo);
+}
+
+body .os-display .bili-app :is(.bili-transport,.bili-short-menu) button:is(:focus,.device-focus){outline:2px solid var(--bili-accent,#fb7299)!important;outline-offset:-2px;}

@@ -3,7 +3,7 @@
 <head>
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
-<meta name="theme-color" content="#000000">
+<meta name="theme-color" content="#536f81">
 <meta name="referrer" content="strict-origin-when-cross-origin">
 <link rel="icon" href="data:,">
 <title>GlassTube · HackerTube for Glasses</title>
@@ -228,6 +228,37 @@
   @keyframes bu{40%{transform:translateY(-6px)}}@keyframes bd{40%{transform:translateY(6px)}}
 
   @media (prefers-reduced-motion:reduce){*,*::before,*::after{animation:none!important;transition:none!important}}
+
+/* Waveguide glass: the lens stays clear; only components emit a pale tint. */
+:root {
+  --video-glass: var(--optic-surface, rgb(244 249 255 / 19%));
+  --video-glass-tray: var(--optic-tray, rgb(244 249 255 / 23%));
+  --video-glass-blur: var(--optic-blur, blur(5px) saturate(1.08));
+  --video-glass-halo: var(--optic-halo, 0 1px 2px #16243e, 0 2px 8px #16243eba);
+}
+
+html { background: linear-gradient(150deg,#637e93 0%,#374c59 65%,#5c746e 100%); }
+body { background: transparent; }
+
+#app, #app #ui { background: transparent; }
+#app { box-shadow: none; }
+#app.pt #world { opacity: 1; }
+#hints { display: none; }
+#app :is(.tabs, .rail, .chip, .sbox input, .player, .tile, .empty, #menu, #toast) {
+  background: var(--video-glass);
+  backdrop-filter: var(--video-glass-blur);
+}
+#app :is(.hero .ov, .badge i, .row:focus, .sbox input:focus, #menu) {
+  background: var(--video-glass-tray);
+  backdrop-filter: var(--video-glass-blur);
+}
+#app :is(.rb .ic, .rb:focus .ic, #scrim) { background: transparent; box-shadow: none; }
+#app :is(.rb:focus, .chip:focus, .mi:focus, .tab:focus) { outline: 2px solid var(--acc); outline-offset: -2px; }
+#app :is(.tab:focus, .chip:focus) { background: var(--video-glass-tray); }
+#app .rb:focus svg { fill: var(--acc); }
+#app :is(.tabs, .rail, .row, .card, .titlebar, .ov, .winfo, #pmsg) { text-shadow: var(--video-glass-halo); }
+#app .pfb .thumb { filter: none; }
+#app #pmsg { color:#fff; background:var(--video-glass-tray); backdrop-filter:var(--video-glass-blur); padding: 8px 12px; border-radius: 12px; }
 </style>
 </head>
 <body>

@@ -20,3 +20,7 @@ A paired request using the same public Bilibili video (`BV1or1HzXEi1`) through e
 These are one paired network sample and are not browser first-frame times. Requests can overlap; do not add rows into a startup estimate. The branch exposes `Server-Timing` (prefix read/cache or upstream response headers) and per-playback DOM attributes for measuring browser startup. The full browser autoplay experience and production edge routing are not covered by the Flask probe.
 
 Tests: `cd workbench && python3 -m unittest discover -s tests` (16 pass); both updated JavaScript entry points pass syntax checks.
+
+## 2026-12-02 · Waveguide display
+
+YouTube and both Bilibili entry points leave their app background transparent. Cards, controls, menus and the loading stage share the pale lens tint and subtle blur used by Lego OS. Icon backplates and the bottom tutorial strips are hidden with CSS, without touching playback or focus code. Dark pixels from the video or cross-origin YouTube player are controlled by the media provider, not the lens CSS.

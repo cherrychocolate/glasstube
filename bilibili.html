@@ -3,7 +3,7 @@
 <head>
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
-<meta name="theme-color" content="#000000">
+<meta name="theme-color" content="#536f81">
 <meta name="referrer" content="no-referrer">
 <link rel="icon" href="data:,">
 <title>Bilibili · 600×800 焦点适配版 v0.2</title>
@@ -240,6 +240,31 @@
   @keyframes bu{40%{transform:translateY(-5px)}}@keyframes bd{40%{transform:translateY(5px)}}
 
   @media (prefers-reduced-motion:reduce){*,*::before,*::after{animation:none!important;transition:none!important}}
+
+/* Waveguide glass: the lens stays clear; only components emit a pale tint. */
+:root {
+  --video-glass: var(--optic-surface, rgb(244 249 255 / 19%));
+  --video-glass-tray: var(--optic-tray, rgb(244 249 255 / 23%));
+  --video-glass-blur: var(--optic-blur, blur(5px) saturate(1.08));
+  --video-glass-halo: var(--optic-halo, 0 1px 2px #16243e, 0 2px 8px #16243eba);
+}
+
+html { background: linear-gradient(150deg,#637e93 0%,#374c59 65%,#5c746e 100%); }
+body { background: transparent; }
+
+#app,#app #shell { background: transparent; box-shadow: none; }
+#hints { display: none; }
+#app :is(.tabs,.vitem,.opt,.chip,.sbox input,.stage,.seek-btn,.sheet,.banner,#toast) {
+  background: var(--video-glass);
+  backdrop-filter: var(--video-glass-blur);
+}
+#app :is(.vthumb .dur,.vthumb .kind,.sub-txt,.vb,#voverlay) {
+  background: var(--video-glass-tray);
+  backdrop-filter: var(--video-glass-blur);
+}
+#app :is(#vcanvas,#scrim) { background: transparent; }
+#app :is(.vitem:focus,.chip:focus,.opt:focus,.tab:focus) { outline: 2px solid var(--acc); outline-offset:-2px; }
+#app :is(.tab, .vitem, .stage, .wmeta, .seek-btn) { text-shadow: var(--video-glass-halo); }
 </style>
 </head>
 <body>

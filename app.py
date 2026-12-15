@@ -2,6 +2,7 @@
 import os
 from pathlib import Path
 import sys
+from time import perf_counter
 
 from flask import Flask, Response, jsonify, request, send_from_directory
 
@@ -45,14 +46,19 @@ def bilibili(endpoint):
         response.call_on_close(upstream.close)
         return response
 
+    started = perf_counter()
     try:
         result = connector.route('/api/bilibili/' + endpoint, request.args.to_dict(flat=False))
+        response = jsonify(result)
     except connector.BiliUnavailable as error:
-        return jsonify(error.response()), error.status
+        response = jsonify(error.response())
+        response.status_code = error.status
     except ValueError as error:
-        return jsonify(error=str(error)), 400
-    response = jsonify(result)
+        response = jsonify(error=str(error))
+        response.status_code = 400
     response.headers['Cache-Control'] = 'no-store'
+    if endpoint == 'play':
+        response.headers['Server-Timing'] = f'play_source;dur={(perf_counter() - started) * 1000:.1f}'
     return response
 
 

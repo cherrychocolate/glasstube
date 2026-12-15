@@ -4,5 +4,8 @@
     "app.py": {
       "includeFiles": "workbench/**"
     }
-  }
+  },
+  "regions": [
+    "hnd1"
+  ]
 }

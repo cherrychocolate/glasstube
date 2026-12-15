@@ -344,9 +344,18 @@ function startupAbr() {
 
 function monitorQuality(player, video) {
   const short = shortRoute();
-  let playingSince, lastCheck = 0, upgraded = false;
+  let playingSince, lastCheck = 0, upgraded = false, upgradeAfter = 0;
   video.addEventListener('playing', () => { playingSince = performance.now(); });
-  video.addEventListener('waiting', () => { playingSince = null; });
+  video.addEventListener('waiting', () => {
+    playingSince = null;
+    if (media!==video || dashPlayer!==player || stream?.playMs==null || video.seeking) return;
+    upgradeAfter = performance.now()+20000;
+    if (upgraded) {
+      player.setQualityFor('video',0,false);
+      upgraded = false;
+      timingMark('缓冲时降档');
+    }
+  });
   video.addEventListener('timeupdate', () => {
     const now = performance.now();
     if (media !== video || dashPlayer !== player || video.paused || document.hidden ||
@@ -362,8 +371,8 @@ function monitorQuality(player, video) {
       upgraded = false;
       playingSince = now;
       timingMark('降档 360p');
-    } else if (!upgraded && !limited && now-playingSince >= (short ? 6000 : 3000) &&
-               kbps >= needed * 1.7 && hasPlaybackReserve(video) && video.duration-video.currentTime>6) {
+    } else if (!upgraded && !limited && now>=upgradeAfter && now-playingSince >= (short ? 6000 : 3000) &&
+               kbps >= needed * 2 && hasPlaybackReserve(video,4) && video.duration-video.currentTime>6) {
       player.setQualityFor('video',1,false);
       upgraded = true;
       timingMark('下一分片请求 480p');
@@ -371,11 +380,78 @@ function monitorQuality(player, video) {
   });
 }
 
-function hasPlaybackReserve(video) {
+function hasPlaybackReserve(video, seconds = 2) {
   for (let i=0; i<video.buffered.length; i++) {
-    if (video.buffered.start(i)<=video.currentTime && video.buffered.end(i)-video.currentTime>=2*video.playbackRate) return true;
+    if (video.buffered.start(i)<=video.currentTime && (video.buffered.end(i)-video.currentTime>=seconds*video.playbackRate ||
+         (Number.isFinite(video.duration) && video.buffered.end(i)>=video.duration-0.1))) return true;
   }
   return false;
+}
+
+// Use bounded lookahead for short-video swipes.
+const fastShortPlayback = true;
+let shortPreload;
+const attemptedShortPreloads = new WeakSet();
+
+function cancelShortPreload() {
+  const previous = shortPreload;
+  shortPreload = null;
+  previous?.controller.abort();
+  previous?.player?.reset();
+}
+
+function prepareNextShort(video) {
+  if (!fastShortPlayback || !shortRoute() || document.hidden ||
+      navigator.connection?.saveData || ['slow-2g','2g'].includes(navigator.connection?.effectiveType)) return;
+  const next = shorts.items[shorts.index+1];
+  if (!next) return;
+
+  const path = shortSourcePath(next.id);
+  if (shortPreload?.path===path) {
+    const job = shortPreload;
+    if (!job.result?.manifest || job.player || job.mediaAttempted || video.paused ||
+        video.seeking || !hasPlaybackReserve(video,3)) return;
+    job.mediaAttempted = true;
+    const player = job.player = window.dashjs.MediaPlayer().create();
+    job.manifest = job.result.manifest;
+    player.on(window.dashjs.MediaPlayer.events.ERROR,()=>{
+      if (shortPreload===job) cancelShortMediaPreload();
+    });
+    player.updateSettings({streaming:{
+      abr:startupAbr(),
+      buffer:{initialBufferLevel:0.5,bufferTimeDefault:2,bufferTimeAtTopQuality:2,bufferTimeAtTopQualityLongForm:2},
+      retryAttempts:{MediaSegment:0,MPD:0}
+    }});
+    player.initialize(null,job.manifest,false,resumeSeconds(next.id,1));
+    player.preload();
+    return;
+  }
+
+  if (shortPreload || attemptedShortPreloads.has(video) || Date.now()<playbackCooldownUntil) return;
+  attemptedShortPreloads.add(video);
+  const controller = new AbortController();
+  const cached = shortSources.get(path);
+  const promise = cached?.expires>Date.now() ? Promise.resolve(cached.result) :
+    request(path,false,controller.signal);
+  const job = shortPreload = {path, controller, promise};
+  promise.then(result=>{
+    if (shortPreload!==job || video!==media || document.hidden) return;
+    job.result=result;
+    shortSources.set(path,{result,expires:Date.now()+90000});
+    prepareNextShort(video);
+  }).catch(error=>{
+    if (shortPreload===job) cancelShortPreload();
+    if (error.reason==='rate-limited' && Number.isFinite(error.retryAfter))
+      playbackCooldownUntil = Date.now()+error.retryAfter*1000;
+  });
+}
+
+function cancelShortMediaPreload() {
+  const job = shortPreload;
+  if (!job?.player) return;
+  const player = job.player;
+  job.player = null;
+  player.reset();
 }
 
 function currentShort() {
@@ -589,7 +665,7 @@ function timingMark(label) {
   timingPanel.textContent = timingRows.join('\n')+'\n开始 接口 总ms 首字节ms 字节 服务端ms\n'+requests.join('\n');
 }
 let startupTimer, pendingPlayback;
-async function watchVideo(preferMp4 = false, autoplay = true, refresh = false, recovery = 0) {
+async function watchVideo(preferMp4 = false, autoplay = true, refresh = false, recovery = 0, resolvedSource = null) {
   if (!recovery) {
     beginTiming();
     if(deferredDetails?.selection!==selected())deferredDetails=null;
@@ -600,6 +676,15 @@ async function watchVideo(preferMp4 = false, autoplay = true, refresh = false, r
   else remember();
   autoStart = autoplay;
   state.notice = '';
+  const preloadPath = shortRoute() && !refresh ? shortSourcePath(selected().id) : null;
+  const preloadHit = shortSources.get(preloadPath);
+  const prefetch = preloadPath && shortPreload?.path===preloadPath ? shortPreload : null;
+  const warmed = prefetch?.player && preloadHit?.expires>Date.now() &&
+    prefetch.manifest===preloadHit.result.manifest ? prefetch.player : null;
+  if (prefetch) {
+    shortPreload = null;
+    if (prefetch.player && !warmed) prefetch.player.reset();
+  }
   if (playingRoute() && selected().mode!=='demo') release();
   stream = null;
   state.playError = '';
@@ -608,7 +693,7 @@ async function watchVideo(preferMp4 = false, autoplay = true, refresh = false, r
   pendingPlayback?.abort();
   const sourcePath = shortRoute() && !refresh ? shortSourcePath(selected().id) : null;
   const cached = shortSources.get(sourcePath);
-  const pending = pendingPlayback = new AbortController();
+  const pending = pendingPlayback = prefetch?.controller || new AbortController();
   const started=performance.now();
   const address='id='+encodeURIComponent(selected().id)+'&page='+state.part;
   state.busy = true;
@@ -618,11 +703,11 @@ async function watchVideo(preferMp4 = false, autoplay = true, refresh = false, r
       ((preferMp4||!window.dashjs||!window.MediaSource)?'&format=mp4':'')+(refresh?'&refresh=1':'');
     const cooldown=Math.ceil((playbackCooldownUntil-Date.now())/1000);
     const hit = cached?.expires > Date.now();
-    if(!hit && cooldown>0) throw Object.assign(Error('B 站请求过于频繁，请在 '+cooldown+' 秒后重试。'),{reason:'rate-limited'});
+    if(!resolvedSource && !hit && !prefetch && cooldown>0) throw Object.assign(Error('B 站请求过于频繁，请在 '+cooldown+' 秒后重试。'),{reason:'rate-limited'});
     let result;
     timingMark("请求取源");
     try {
-      result = hit ? cached.result : await request(path,false,pending.signal);
+      result = resolvedSource ?? (hit ? cached.result : await (prefetch?.promise ?? request(path,false,pending.signal)));
     } catch(error) {
       if(gen!==generation || pending.signal.aborted)throw error;
       if(preferMp4 && !recovery && window.dashjs && window.MediaSource &&
@@ -646,7 +731,7 @@ async function watchVideo(preferMp4 = false, autoplay = true, refresh = false, r
           if(!nearby.some(item=>shortSourcePath(item.id)===key)) shortSources.delete(key);
       }
       timingMark("取源完成");
-      const next=stream={...result,recovery,sourceMode:hit?'cached':'cold',captionCues:[],started,sourceMs:Math.round(performance.now()-started)};
+      const next=stream={...result,recovery,warmed,sourceMode:warmed?'preloaded':hit?'cached':prefetch?'in-flight':'cold',captionCues:[],started,sourceMs:Math.round(performance.now()-started)};
       next.captions=()=>{
        if(!state.subtitle || next!==stream || next.playMs==null || next.captionController)return;
        next.captionController=new AbortController();
@@ -1397,9 +1482,15 @@ function saveProgress(video,id,part) {
 window.addEventListener('pagehide',()=>{
   if(playingRoute() && !state.busy && media?.tagName==='VIDEO')saveProgress(media,selected().id,state.part);
 });
-function release() {
+function release(keepWarm = false) {
+  cancelShortPreload();
+  if (!keepWarm && stream?.warmed) {
+    stream.warmed.reset();
+    stream.warmed=null;
+  }
   pendingPlayback?.abort();
   stream?.captionController?.abort();
+  stream?.fallbackController?.abort();
   clearTimeout(startupTimer);
   clearOverlay();
   const video=media;
@@ -1438,7 +1529,7 @@ async function startMedia(video) {
     catch { if(media===video)showShortStatus('当前浏览器需要点按播放。'); }
   }
 }
-async function mountMedia(){const mount=document.querySelector('.bili-media-mount');if(!mount||state.busy||(shortRoute()&&(!currentShort()||!stream)))return;const v=selected();if(v.mode!=='demo'&&!stream)return;const id=v.id+':'+state.part+':'+state.offline+':'+(stream?.manifest||stream?.src||'');if(mediaID!==id){release();mediaID=id;media=document.createElement('video');media.playsInline=true;media.controls=false;media.loop=shortRoute();media.preload=autoStart?'auto':'metadata';media.setAttribute('aria-label',stream?'B 站视频画面':'本地交互样片画面');media.tabIndex=-1;const expected=id;if(state.offline){try{const item=await transaction('readonly',s=>s.get(v.id));if(mediaID!==expected)return;if(!item?.blob?.size)throw Error('缓存文件不存在，请重新保存');mediaURL=URL.createObjectURL(item.blob);media.src=mediaURL}catch(e){const el=document.querySelector('#bili-media-error');if(el){el.hidden=false;el.textContent=e.message}return}}else if(!stream?.manifest)media.src=stream?.src||DEMO;media.volume=(osData?.settings?.volume??60)/100;const video=media, partAtMount=state.part;media.onended=()=>saveProgress(video,v.id,partAtMount);media.onloadedmetadata=()=>{
+async function mountMedia(){const mount=document.querySelector('.bili-media-mount');if(!mount||state.busy||(shortRoute()&&(!currentShort()||!stream)))return;const v=selected();if(v.mode!=='demo'&&!stream)return;const id=v.id+':'+state.part+':'+state.offline+':'+(stream?.manifest||stream?.src||'');if(mediaID!==id){release(true);mediaID=id;media=document.createElement('video');media.playsInline=true;media.controls=false;media.loop=shortRoute();media.preload=autoStart?'auto':'metadata';media.setAttribute('aria-label',stream?'B 站视频画面':'本地交互样片画面');media.tabIndex=-1;const expected=id;if(state.offline){try{const item=await transaction('readonly',s=>s.get(v.id));if(mediaID!==expected)return;if(!item?.blob?.size)throw Error('缓存文件不存在，请重新保存');mediaURL=URL.createObjectURL(item.blob);media.src=mediaURL}catch(e){const el=document.querySelector('#bili-media-error');if(el){el.hidden=false;el.textContent=e.message}return}}else if(!stream?.manifest)media.src=stream?.src||DEMO;media.volume=(osData?.settings?.volume??60)/100;const video=media, partAtMount=state.part;media.onended=()=>saveProgress(video,v.id,partAtMount);media.onloadedmetadata=()=>{
  if(media!==video||!playingRoute())return;
  if(shortRoute()&&video.videoWidth>=video.videoHeight){
   release();stream=null;state.notice='此视频的实际画面不符合竖屏条件。';
@@ -1453,7 +1544,14 @@ async function mountMedia(){const mount=document.querySelector('.bili-media-moun
  }
  const position=resumeSeconds(v.id,partAtMount);
  if(!stream?.manifest && position>0 && position<video.duration-1)video.currentTime=position;
- applySettings();if(autoStart){autoStart=false;if(!document.hidden)void startMedia(video);}};media.ontimeupdate=()=>{if(!document.hidden)updateMedia();};media.onplay=updateMedia;
+ applySettings();if(autoStart){autoStart=false;if(!document.hidden)void startMedia(video);}};media.ontimeupdate=()=>{
+  if (document.hidden) return;
+  updateMedia();
+  if (stream?.playMs!=null && !video.paused && !video.seeking) {
+    if (shortPreload?.player && !hasPlaybackReserve(video,2)) cancelShortMediaPreload();
+    prepareNextShort(video);
+  }
+};media.onplay=updateMedia;
  const playbackStatus = text => {
    const el = document.querySelector('#bili-play-status');
    if (el && media===video) el.textContent=text;
@@ -1461,7 +1559,8 @@ async function mountMedia(){const mount=document.querySelector('.bili-media-moun
  let bufferTimer;
  const clearBuffer = () => { clearTimeout(bufferTimer); playbackStatus(''); };
  media.onwaiting=()=>{
-   
+   cancelShortMediaPreload();
+   if (stream?.playMs!=null && !video.seeking) timingMark('播放中缓冲 '+video.currentTime.toFixed(1));
    clearTimeout(bufferTimer);
    bufferTimer=setTimeout(()=>{if(!video.paused)playbackStatus('正在缓冲');},400);
  };
@@ -1490,14 +1589,30 @@ async function mountMedia(){const mount=document.querySelector('.bili-media-moun
  // One deadline per attempt. Metadata or a newly appended fragment earns
  // more time, but repeated progress events cannot keep a dead stream alive.
  const attachedAt=performance.now();
+ const fastShortStart = fastShortPlayback && shortRoute() && !!attempt?.manifest;
  function armStartup() {
    if(!attempt || media!==video || attempt.playMs!=null || document.hidden)return;
    clearTimeout(startupTimer);
-   const remaining=(attempt.manifest?7500:12000)-(performance.now()-attachedAt);
+   const remaining=(fastShortStart?3600:attempt.manifest?7500:12000)-(performance.now()-attachedAt);
    startupTimer=setTimeout(()=>{
      if(media!==video || stream!==attempt || !active() || !playingRoute() ||
         document.hidden || attempt.playMs!=null)return;
-     video.recoverPlayback('起播无进展');
+     if (!fastShortStart || attempt.recovery) {
+       video.recoverPlayback('起播无进展');
+       return;
+     }
+     if (attempt.fallbackController) return;
+     const controller = attempt.fallbackController = new AbortController();
+     timingMark('并行查询 MP4 备用源');
+     const path='play?id='+encodeURIComponent(v.id)+'&page='+partAtMount+'&format=mp4';
+     request(path,false,controller.signal).then(result=>{
+       if (media!==video || stream!==attempt || attempt.playMs!=null || document.hidden || controller.signal.aborted) return;
+       if (result.src) void watchVideo(true,true,true,1,result);
+       else video.recoverPlayback('起播无进展');
+     }).catch(()=>{
+       if (media===video && stream===attempt && attempt.playMs==null && !controller.signal.aborted)
+         video.recoverPlayback('起播无进展');
+     });
    }, Math.max(0,Math.min(remaining,attempt.manifest?4200:6500)));
  }
  if(attempt && autoStart){
@@ -1517,6 +1632,7 @@ async function mountMedia(){const mount=document.querySelector('.bili-media-moun
   document.querySelector('.bili-video-stage')?.classList.add('bili-has-frame');
   clearTimeout(startupTimer);clearBuffer();
   if(!attempt||stream!==attempt)return;
+  attempt.fallbackController?.abort();
   if(attempt.playMs==null){attempt.playMs=Math.round(performance.now()-attempt.started);attempt.captions?.();
     if(attempt.manifest)dashBlockedUntil=0;
     if(deferredDetails?.selection===selected()){
@@ -1524,11 +1640,12 @@ async function mountMedia(){const mount=document.querySelector('.bili-media-moun
       deferredDetails=null;
       void task.run();
     }}
+  prepareNextShort(video);
   const live=document.querySelector('.bili-media-mount');
   
   if(live)Object.assign(live.dataset,{sourceMode:attempt.sourceMode,sourceMs:attempt.sourceMs,playMs:attempt.playMs});
  };
- media.onseeked=()=>{if(video.readyState>=3)clearBuffer();clearOverlay();updateMedia();};media.onpause=()=>{clearBuffer();updateMedia();saveProgress(video,v.id,partAtMount)};media.onerror=()=>{
+ media.onseeked=()=>{if(video.readyState>=3)clearBuffer();clearOverlay();updateMedia();};media.onpause=()=>{cancelShortPreload();clearBuffer();updateMedia();saveProgress(video,v.id,partAtMount)};media.onerror=()=>{
   if(media!==video||!active()||!playingRoute())return;
   if(stream){video.recoverPlayback('媒体错误');return}
   const el=document.querySelector('#bili-media-error');
@@ -1536,7 +1653,10 @@ async function mountMedia(){const mount=document.querySelector('.bili-media-moun
  };}
  if(!active()||!playingRoute())return;document.querySelector('.bili-media-mount')?.replaceChildren(media);
  if(stream?.manifest && !dashPlayer){
-   const dash = window.dashjs.MediaPlayer().create();
+   const warm = stream.warmed;
+   stream.warmed = null;
+   const dash = warm || window.dashjs.MediaPlayer().create();
+   if (warm) dash.resetSettings();
    dashPlayer = dash;
    dash.on(window.dashjs.MediaPlayer.events.ERROR,()=>{
      if(dash!==dashPlayer || !active() || !playingRoute() || state.busy)return;
@@ -1544,7 +1664,7 @@ async function mountMedia(){const mount=document.querySelector('.bili-media-moun
      media.recoverPlayback('DASH 错误');
    });
 
-   const reserve = shortRoute() ? 4 : 10;
+   const reserve = shortRoute() ? (fastShortPlayback ? 12 : 4) : 10;
    monitorQuality(dash,media);
    dash.updateSettings({streaming:{
      abr:startupAbr(),
@@ -1553,13 +1673,17 @@ async function mountMedia(){const mount=document.querySelector('.bili-media-moun
      retryAttempts:{MediaSegment:1, InitializationSegment:1, MPD:1},
      retryIntervals:{MediaSegment:350, InitializationSegment:350, MPD:350}
    }});
-dash.initialize(media,stream.manifest,false,resumeSeconds(v.id,state.part));
+   if (warm) dash.attachView(media);
+   else dash.initialize(media,stream.manifest,false,resumeSeconds(v.id,state.part));
  }
  if(media?.readyState>=2) {
   document.querySelector('.bili-video-stage')?.classList.add('bili-has-frame');
   if(!media.paused)showShortStatus('');
  }
- if(media)syncAudioControl(media);
+ if(media){
+  syncAudioControl(media);
+  if (stream && autoStart) prepareNextShort(media);
+ }
  applySettings()}
 const content=osContent;osContent=function(){return active()?render():content()};
 const baseRender=renderOS;renderOS=function(){if(media?.isConnected)media.remove();if(!active()||!playingRoute())media?.pause?.();baseRender();if(active()){if(state.panel){const sheet=document.querySelector('.bili-sheet');if(sheet){document.querySelector('.bili-app').append(sheet.parentElement);document.querySelector('.bili-body').inert=true;window.LegoGamepad?.refreshFocus(false)}}const body=scrollArea();
@@ -1866,7 +1990,7 @@ document.addEventListener('DOMContentLoaded',()=>{if(!osData)bootOS()},{once:tru
 if(new URLSearchParams(location.search).get('service')==='bilibili'){const auto=setInterval(()=>{if(osData){clearInterval(auto);window.BilibiliService.open()}},100)}
 document.addEventListener('visibilitychange', () => {
   if (document.hidden) {
-    
+    cancelShortPreload();
     clearTimeout(startupTimer);
     clearOverlay();
     media?.pause();

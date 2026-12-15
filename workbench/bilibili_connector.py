@@ -1,7 +1,7 @@
 """Read-only Bilibili adapter for public videos and explicitly connected accounts."""
 import html,json,re,time,threading,urllib.request,urllib.parse,urllib.error
 import base64, hmac, os, secrets, io, unicodedata, zlib
-from concurrent.futures import ThreadPoolExecutor
+from concurrent.futures import ThreadPoolExecutor, Future
 import xml.etree.ElementTree as ET
 from email.message import Message
 import bilibili_session
@@ -30,12 +30,31 @@ def upstream_error(code, retry_after=None):
   return BiliUnavailable('该视频或分集暂不可用。','not-found',404)
  return BiliUnavailable('B 站接口暂不可用，请稍后重试。')
 
+_inflight={}
+_first_cids={}
+
 def _request(resource,params,*,fresh=False):
  cacheable = resource not in ('x/web-interface/popular','x/web-interface/newlist')
  key=(resource,urllib.parse.urlencode(params))
  with _LOCK:
   hit=_CACHE.get(key)
   if cacheable and not fresh and hit and time.monotonic()-hit[0]<120:return hit[1]
+  flight=(key,fresh)
+  pending=_inflight.get(flight)
+  if pending is None:_inflight[flight]=Future()
+  owner=_inflight[flight]
+ if pending is not None:return pending.result()
+ try:
+  result=_fetch_api(resource,key,cacheable)
+  owner.set_result(result)
+  return result
+ except BaseException as error:
+  owner.set_exception(error)
+  raise
+ finally:
+  with _LOCK:_inflight.pop(flight,None)
+
+def _fetch_api(resource,key,cacheable):
  req=urllib.request.Request('https://api.bilibili.com/'+resource+'?'+key[1],headers={'User-Agent':'Mozilla/5.0','Referer':'https://www.bilibili.com/','Accept':'application/json'})
  try:
   with urllib.request.urlopen(req,timeout=6) as response:d=json.loads(response.read(3_000_000))
@@ -61,6 +80,12 @@ def cover_url(value):
 def normalize(v):
  bvid=v.get('bvid','')
  if not re.fullmatch(r'BV[A-Za-z0-9]{10}',bvid):return None
+ # Trust only upstream single-part records, never a CID from the client.
+ cid=v.get('cid')
+ if v.get('videos')==1 and type(cid) is int and cid>0:
+  with _LOCK:
+   if len(_first_cids)>=512:_first_cids.pop(next(iter(_first_cids)))
+   _first_cids[bvid]=(time.monotonic(),cid)
  owner=v.get('owner') or {}
  return {'id':bvid,'cover':cover_url(v.get('pic')),'title':html.unescape(re.sub('<[^>]*>','',v.get('title',''))),'author':owner.get('name') or v.get('author',''),'creatorId':str(owner.get('mid') or v.get('mid') or ''),'description':v.get('desc') or v.get('description',''),'duration':v.get('duration',0),'topic':v.get('tname') or v.get('typename',''),'mode':'official','url':'https://www.bilibili.com/video/'+bvid,'parts':[{'page':p.get('page',1),'title':p.get('part',''),'cid':p.get('cid'),'cover':cover_url(p.get('first_frame'))} for p in v.get('pages',[])],'rights':{'mirror':False,'rate':False,'subtitle':False,'offline':False},'source':'Bilibili 游客接口（非开放平台稳定契约）','cid':v.get('cid')}
 CATEGORY_START = 5
@@ -236,7 +261,11 @@ def route(path,query):
  if path=='/api/bilibili/parts':
   ident=video_id(query)
   return {'parts':[{'page':p.get('page'), 'cid':p.get('cid'), 'title':p.get('part', ''), 'cover':cover_url(p.get('first_frame'))} for p in _request('x/player/pagelist',{'bvid':ident})]}
- if path=='/api/bilibili/home':return home_feed()
+ if path=='/api/bilibili/home':
+  if query.get('first') == ['1']:
+   page = popular_page(1)
+   return {'items':popular_items([page]), 'categoryPage':None if page.get('no_more') else 2}
+  return home_feed()
  if path=='/api/bilibili/category':return category_feed(query)
  if path=='/api/bilibili/region':return region_feed(query)
  if path=='/api/bilibili/shorts':return shorts_feed(query)
@@ -320,6 +349,9 @@ def media_url(url, prefix_end=-1):
 _mpd = {}
 
 
+DEFAULT_VIDEO_QUALITY = 32  # Bilibili 480p
+
+
 def dash_manifest(info):
  from xml.etree.ElementTree import Element, SubElement, tostring
  dash = info.get('dash') or {}
@@ -342,13 +374,21 @@ def dash_manifest(info):
    if not all(isinstance(x,str) and re.fullmatch(r'[0-9]{1,12}-[0-9]{1,12}',x) for x in (init,index)):
     continue
    bw = int(track.get('bandwidth') or 128000)
-   if bw>0:tracks.setdefault(bw,(url,code,init,index))
+   quality = track.get('id')
+   if kind == 'video' and (not isinstance(quality, int) or not 0 < quality <= DEFAULT_VIDEO_QUALITY):
+    continue
+   if bw > 0:
+    tracks.setdefault((quality if kind == 'video' else 0, bw), (url,code,init,index))
   if not tracks:
    return None
   adaptation = SubElement(period,'AdaptationSet',contentType=kind,mimeType=kind+'/mp4')
-  for i,bw in enumerate(sorted(tracks)[:3 if kind=='video' else 1]):
-   url,code,init,index=tracks[bw]
-   rep=SubElement(adaptation,'Representation',id=kind+str(i),codecs=code,bandwidth=str(bw))
+  # Only offer a lower startup rung if it actually saves bandwidth.
+  top = min(tracks, key=lambda key: (-key[0], key[1]))
+  lower = [key for key in tracks if key[0] == 16 and key[1] < top[1]]
+  ladder = [min(lower), top] if lower else [top]
+  for quality, bw in ladder:
+   url,code,init,index=tracks[quality,bw]
+   rep=SubElement(adaptation,'Representation',id=kind+str(quality),codecs=code,bandwidth=str(bw))
    prefix_end=max(int(init.split('-')[1]),int(index.split('-')[1]))
    SubElement(rep,'BaseURL').text=media_url(url,prefix_end)
    base=SubElement(rep,'SegmentBase',indexRange=index)
@@ -391,6 +431,9 @@ def part_params(query):
  page = query.get('page', ['1'])[0]
  if not re.fullmatch(r'[1-9][0-9]{0,3}', page):
   raise ValueError('无效分集')
+ if page=='1' and query.get('refresh')!=['1']:
+  with _LOCK:known=_first_cids.get(ident)
+  if known and time.monotonic()-known[0]<120:return {'bvid':ident,'cid':known[1]}
  parts = _request('x/player/pagelist', {'bvid': ident})
  part = next((p for p in parts if str(p.get('page')) == page), None)
  if not part or not isinstance(part.get('cid'), int):
@@ -458,7 +501,7 @@ def playback(query):
  manifest = None
  if query.get('format') != ['mp4']:
   try:
-   manifest = dash_manifest(source_request({'qn':16,'fnval':16}))
+   manifest = dash_manifest(source_request({'qn':DEFAULT_VIDEO_QUALITY,'fnval':16}))
   except BiliUnavailable as error:
    if error.reason in ('not-found','upstream-restricted','rate-limited'):
     raise
@@ -467,10 +510,12 @@ def playback(query):
  if manifest:
   source = {'manifest':manifest}
  else:
-  info = source_request({'qn':16,'fnval':1,'platform':'html5'})
+  info = source_request({'qn':DEFAULT_VIDEO_QUALITY,'fnval':1,'platform':'html5'})
   videos = info.get('durl') or []
   if info.get('is_preview') or info.get('is_drm') or len(videos) != 1 or 'mp4' not in str(info.get('format', '')).lower():
    raise BiliUnavailable('此视频暂无可直接播放的公开媒体。','no-stream')
+  if int(info.get('quality') or DEFAULT_VIDEO_QUALITY) > DEFAULT_VIDEO_QUALITY:
+   raise BiliUnavailable('此视频暂无 480p 或更低画质的公开媒体。','no-stream')
   source = {'src':media_url(videos[0].get('url','')), 'quality':info.get('quality')}
  return {**source, 'offline': False}
 
@@ -512,6 +557,11 @@ def _media_target(token):
  return entry[1:] if entry and entry[0]>=time.monotonic() else ('',-1)
 
 
+def fetch_media(request, timeout):
+ import cdn_transport
+ return cdn_transport.fetch(request, timeout, bilibili_session._opener.open)
+
+
 def _prefix_response(token,url,end,headers,byte_range):
  match=re.fullmatch(r'bytes=(\d+)-(\d+)',byte_range or '')
  if not match or not 0<=end<16384:return None
@@ -526,7 +576,7 @@ def _prefix_response(token,url,end,headers,byte_range):
   if not hit:
    try:
     req=urllib.request.Request(url,headers={**headers,'Range':f'bytes=0-{end}'})
-    with bilibili_session._opener.open(req,timeout=3) as upstream:
+    with fetch_media(req,timeout=4) as upstream:
      content=re.fullmatch(r'bytes 0-(\d+)/(\d+)',upstream.headers.get('Content-Range',''))
      mime=upstream.headers.get_content_type()
      if upstream.status!=206 or not content or int(content[1])!=end or not _media_type(mime):return None
@@ -566,13 +616,13 @@ def open_media(token, byte_range):
   if prefix:return prefix,None,206
  started=time.perf_counter()
  try:
-  response = bilibili_session._opener.open(urllib.request.Request(url, headers=headers), timeout=12)
+  response = fetch_media(urllib.request.Request(url, headers=headers), timeout=8)
  except OSError:
   return None, '媒体暂时不可用。', 502
  if response.status not in (200,206) or not _media_type(response.headers.get_content_type()):
   response.close()
   return None, '此媒体格式暂不支持。', 502
- response.headers['Server-Timing']=f'cdn_headers;dur={(time.perf_counter()-started)*1000:.1f}'
+ response.headers['Server-Timing']=f'cdn_reused;dur={int(getattr(response, "reused", False))}, cdn_headers;dur={(time.perf_counter()-started)*1000:.1f}'
  return response, None, response.status
 
 

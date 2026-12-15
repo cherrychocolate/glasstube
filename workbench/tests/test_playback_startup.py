@@ -21,18 +21,23 @@ class PlaybackStartupTests(TestCase):
   with patch.object(b,'_request',side_effect=[[{'page':1,'cid':42}],{'format':'mp4','durl':[{'url':HOST+'video.mp4'}]}]) as request:
    self.assertIn('src',b.playback(query))
    self.assertEqual([call.kwargs for call in request.call_args_list],[{}, {'fresh':True}])
- def test_signed_manifest_keeps_lowest_compatible_tracks(self):
-  def track(rate,codec):
-   return {'bandwidth':rate,'baseUrl':HOST+str(rate),'codecs':codec,
+ def test_signed_manifest_prefers_480p_and_falls_back(self):
+  def track(quality,rate,codec):
+   return {'id':quality,'bandwidth':rate,'baseUrl':HOST+str(rate),'codecs':codec,
            'SegmentBase':{'Initialization':'0-2','indexRange':'3-7'}}
-  dash={'duration':10,'video':[track(n,'avc1.64001e') for n in (800000,200000,100000,400000)],'audio':[track(50000,'mp4a.40.2')]}
+  low=track(16,100000,'avc1.64001e')
+  preferred=track(32,400000,'avc1.64001e')
+  high=track(64,800000,'avc1.64001e')
+  incompatible=track(32,200000,'hev1.1.6.L93')
   with patch.object(b,'_SIGNING_KEY',b'unit-test-key'):
-   mpd=b.manifest_payload(token(b.dash_manifest({'dash':dash})))
-   root=ET.fromstring(mpd)
-   video=root.find('.//{*}AdaptationSet[@contentType="video"]')
-   self.assertEqual([x.get('bandwidth') for x in video.findall('{*}Representation')],['100000','200000','400000'])
-   url,end=b._media_target(token(video.find('.//{*}BaseURL').text))
-   self.assertEqual((url,end),(HOST+'100000',7))
+   for tracks,expected in [([high,low,preferred,incompatible],[100000,400000]),([high,low,incompatible],[100000]),([preferred],[400000]),([preferred,track(16,500000,"avc1.64001e")],[400000])]:
+    with self.subTest(expected=expected):
+     dash={'duration':10,'video':tracks,'audio':[track(30216,50000,'mp4a.40.2')]}
+     root=ET.fromstring(b.manifest_payload(token(b.dash_manifest({'dash':dash}))))
+     video=root.find('.//{*}AdaptationSet[@contentType="video"]')
+     self.assertEqual([x.get('bandwidth') for x in video.findall('{*}Representation')],list(map(str,expected)))
+     url,end=b._media_target(token(video.find('.//{*}BaseURL').text))
+     self.assertEqual((url,end),(HOST+str(expected[0]),7))
  def test_init_and_index_share_download_for_signed_and_local_tokens(self):
   for signing in (b'',b'unit-test-key'):
    with self.subTest(signing=bool(signing)),patch.object(b,'_SIGNING_KEY',signing),patch.object(b,'_prefix',{}):
@@ -41,7 +46,7 @@ class PlaybackStartupTests(TestCase):
     response.headers['Content-Range']='bytes 0-7/27'
     response.read.return_value=b'01234567'
     media=token(b.media_url(HOST+'video.mp4',7))
-    with patch.object(b.bilibili_session._opener,'open') as fetch:
+    with patch.object(b,'fetch_media') as fetch:
      fetch.return_value.__enter__.return_value=response
      first,err,status=b.open_media(media,'bytes=0-2')
      self.assertEqual((err,status,first.read()),(None,206,b'012'))
@@ -52,7 +57,7 @@ class PlaybackStartupTests(TestCase):
      self.assertEqual(fetch.call_args.args[0].get_header('Range'),'bytes=0-7')
      fetch.assert_called_once()
  def test_tampered_token_never_opens_upstream(self):
-  with patch.object(b,'_SIGNING_KEY',b'unit-test-key'),patch.object(b.bilibili_session._opener,'open') as fetch:
+  with patch.object(b,'_SIGNING_KEY',b'unit-test-key'),patch.object(b,'fetch_media') as fetch:
    media=token(b.media_url(HOST+'video.mp4',7))
    self.assertEqual(b.open_media(media+'f','bytes=0-2')[2],404)
    fetch.assert_not_called()

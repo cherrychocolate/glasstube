@@ -85,7 +85,7 @@ async function request(path,post=false,signal) {
   else signal?.addEventListener('abort',abort,{once:true});
   const timer=setTimeout(abort,path.startsWith('home?') ? 15000 : 9500);
   try {
-    const publicFeed = !post && /^(home|shorts|category|region|parts|related|video)(\?|$)/.test(path);
+    const publicFeed = !post && !/[?&]fresh=/.test(path) && /^(home|shorts|category|region|parts|related|video)(\?|$)/.test(path);
     const r=await fetch('/api/bilibili/'+path,{signal:controller.signal,cache:publicFeed?'default':'no-store',
       ...(post?{method:'POST',headers:{'Content-Type':'application/json'},body:'{}'}:{})});
     const data=await r.json();
@@ -155,7 +155,11 @@ async function refreshFeed(force=false) {
   feed.busy = true;
   draw();
   try {
-    const data = await request('home?first=1');
+    const data = await request(force ? 'home?first=1&fresh='+Date.now() : 'home?first=1');
+    if (!data.items?.length && feed.items.length) {
+      feed.error='本次热门列表为空，继续显示上次列表。';
+      return;
+    }
     applyHome(data);
     if (data.stale) feed.error='暂时无法读取实时热门，正在显示最近保存的热门列表。';
     else if (data.items.length) {

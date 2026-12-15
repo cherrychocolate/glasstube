@@ -80,7 +80,7 @@ def bilibili(endpoint):
         response = jsonify(error=str(error))
         response.status_code = 400
     response.headers['Cache-Control'] = 'no-store'
-    if endpoint in {'home', 'category', 'region', 'shorts', 'parts', 'related', 'video'} and response.status_code == 200:
+    if endpoint in {'home', 'category', 'region', 'shorts', 'parts', 'related', 'video'} and response.status_code == 200 and 'fresh' not in request.args:
         ttl = 20 if endpoint in {'home', 'category', 'region', 'shorts'} else 60
         response.headers['Cache-Control'] = 'public, max-age=10'
         response.headers['Vercel-CDN-Cache-Control'] = f'public, s-maxage={ttl}, stale-while-revalidate=40'

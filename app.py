@@ -80,9 +80,11 @@ def bilibili(endpoint):
         response = jsonify(error=str(error))
         response.status_code = 400
     response.headers['Cache-Control'] = 'no-store'
-    if endpoint in {'home', 'category', 'region', 'shorts'} and response.status_code == 200:
-        response.headers['Cache-Control'] = 'public, max-age=0, must-revalidate'
-        response.headers['Vercel-CDN-Cache-Control'] = 'public, s-maxage=20, stale-while-revalidate=40'
+    if endpoint in {'home', 'category', 'region', 'shorts', 'parts', 'related', 'video'} and response.status_code == 200:
+        ttl = 20 if endpoint in {'home', 'category', 'region', 'shorts'} else 60
+        response.headers['Cache-Control'] = 'public, max-age=10'
+        response.headers['Vercel-CDN-Cache-Control'] = f'public, s-maxage={ttl}, stale-while-revalidate=40'
+        response.vary.add('Origin')
     if endpoint == 'play':
         response.headers['Server-Timing'] = f'play_source;dur={(perf_counter() - started) * 1000:.1f}'
     return response

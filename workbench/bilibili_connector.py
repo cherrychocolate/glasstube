@@ -568,10 +568,11 @@ def _prefix_response(token,url,end,headers,byte_range):
  lo,hi=map(int,match.groups())
  if not 0<=lo<=hi<=end:return None
  started=time.perf_counter()
- # Best effort on a warm worker. The token remains self-contained on serverless.
- with _prefix_locks[hash(token)%len(_prefix_locks)]:
+ # The caller has already validated the token and exact upstream URL.
+ cache_key=(url,end)
+ with _prefix_locks[hash(cache_key)%len(_prefix_locks)]:
   with _media_lock:
-   entry=_prefix.get(token)
+   entry=_prefix.get(cache_key)
    hit=bool(entry and entry[0]>time.monotonic())
   if not hit:
    try:
@@ -584,8 +585,8 @@ def _prefix_response(token,url,end,headers,byte_range):
      if len(payload)!=end+1:return None
      entry=(time.monotonic()+60,payload,content[2],mime)
     with _media_lock:
-     if len(_prefix)>=100 and token not in _prefix:_prefix.pop(next(iter(_prefix)))
-     _prefix[token]=entry
+     if len(_prefix)>=100 and cache_key not in _prefix:_prefix.pop(next(iter(_prefix)))
+     _prefix[cache_key]=entry
    except OSError:return None
  _,payload,total,mime=entry
  response=io.BytesIO(payload[lo:hi+1])

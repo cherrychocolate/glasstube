@@ -85,7 +85,7 @@ async function request(path,post=false,signal) {
   else signal?.addEventListener('abort',abort,{once:true});
   const timer=setTimeout(abort,path.startsWith('home?') ? 15000 : 9500);
   try {
-    const publicFeed = !post && /^(home|shorts|category|region)(\?|$)/.test(path);
+    const publicFeed = !post && /^(home|shorts|category|region|parts|related|video)(\?|$)/.test(path);
     const r=await fetch('/api/bilibili/'+path,{signal:controller.signal,cache:publicFeed?'default':'no-store',
       ...(post?{method:'POST',headers:{'Content-Type':'application/json'},body:'{}'}:{})});
     const data=await r.json();
@@ -326,6 +326,15 @@ function shortBack() {
   return true;
 }
 const shortSources = new Map();
+
+function rememberShortSource(path, result) {
+  for (const [key, entry] of shortSources)
+    if (entry.expires<=Date.now()) shortSources.delete(key);
+  shortSources.delete(path);
+  shortSources.set(path,{result,expires:Date.now()+60000});
+  if (shortSources.size>12) shortSources.delete(shortSources.keys().next().value);
+}
+
 // Cache only sources requested by the viewer. Never start a speculative player.
 
 function shortSourcePath(id) {
@@ -411,7 +420,7 @@ function prepareNextShort(video) {
   if (shortPreload?.path===path) {
     const job = shortPreload;
     if (!job.result?.manifest || job.player || job.mediaAttempted || video.paused ||
-        video.seeking || !hasPlaybackReserve(video,3)) return;
+        video.seeking || !hasPlaybackReserve(video,2)) return;
     job.mediaAttempted = true;
     const player = job.player = window.dashjs.MediaPlayer().create();
     job.manifest = job.result.manifest;
@@ -438,7 +447,7 @@ function prepareNextShort(video) {
   promise.then(result=>{
     if (shortPreload!==job || video!==media || document.hidden) return;
     job.result=result;
-    shortSources.set(path,{result,expires:Date.now()+90000});
+    rememberShortSource(path,result);
     prepareNextShort(video);
   }).catch(error=>{
     if (shortPreload===job) cancelShortPreload();
@@ -725,11 +734,11 @@ async function watchVideo(preferMp4 = false, autoplay = true, refresh = false, r
     }
     if (gen === generation) {
       if(shortRoute()) {
-        if(refresh) shortSources.delete(shortSourcePath(selected().id));
-        if(sourcePath && !hit) shortSources.set(path,{result,expires:Date.now()+90000});
-        const nearby = shorts.items.slice(Math.max(0,shorts.index-1),shorts.index+2);
-        for(const key of shortSources.keys())
-          if(!nearby.some(item=>shortSourcePath(item.id)===key)) shortSources.delete(key);
+        if(refresh) {
+          shortSources.delete('play?'+address);
+          shortSources.delete('play?'+address+'&format=mp4');
+        }
+        if(sourcePath && !hit) rememberShortSource(path,result);
       }
       timingMark("取源完成");
       const next=stream={...result,recovery,warmed,sourceMode:warmed?'preloaded':hit?'cached':prefetch?'in-flight':'cold',captionCues:[],started,sourceMs:Math.round(performance.now()-started)};
@@ -1550,7 +1559,7 @@ async function mountMedia(){const mount=document.querySelector('.bili-media-moun
   if (document.hidden) return;
   updateMedia();
   if (stream?.playMs!=null && !video.paused && !video.seeking) {
-    if (shortPreload?.player && !hasPlaybackReserve(video,2)) cancelShortMediaPreload();
+    if (shortPreload?.player && !hasPlaybackReserve(video,1)) cancelShortMediaPreload();
     prepareNextShort(video);
   }
 };media.onplay=updateMedia;

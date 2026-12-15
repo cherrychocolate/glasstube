@@ -85,7 +85,8 @@ async function request(path,post=false,signal) {
   else signal?.addEventListener('abort',abort,{once:true});
   const timer=setTimeout(abort,path.startsWith('home?') ? 15000 : 9500);
   try {
-    const r=await fetch('/api/bilibili/'+path,{signal:controller.signal,cache:'no-store',
+    const publicFeed = !post && /^(home|shorts|category|region)(\?|$)/.test(path);
+    const r=await fetch('/api/bilibili/'+path,{signal:controller.signal,cache:publicFeed?'default':'no-store',
       ...(post?{method:'POST',headers:{'Content-Type':'application/json'},body:'{}'}:{})});
     const data=await r.json();
     if(!r.ok)throw Object.assign(Error(data.error||'读取失败'),{reason:data.reason,retryAfter:data.retryAfter});
@@ -1491,6 +1492,7 @@ function release(keepWarm = false) {
   pendingPlayback?.abort();
   stream?.captionController?.abort();
   stream?.fallbackController?.abort();
+  stream?.cancelStartup?.();
   clearTimeout(startupTimer);
   clearOverlay();
   const video=media;
@@ -1586,40 +1588,33 @@ async function mountMedia(){const mount=document.querySelector('.bili-media-moun
    if(!fallback)dashBlockedUntil=0;
    void watchVideo(fallback,resume,true,fallback ? 2 : attempt.recovery+1);
  }
- // One deadline per attempt. Metadata or a newly appended fragment earns
- // more time, but repeated progress events cannot keep a dead stream alive.
- const attachedAt=performance.now();
- const fastShortStart = fastShortPlayback && shortRoute() && !!attempt?.manifest;
- function armStartup() {
-   if(!attempt || media!==video || attempt.playMs!=null || document.hidden)return;
-   clearTimeout(startupTimer);
-   const remaining=(fastShortStart?3600:attempt.manifest?7500:12000)-(performance.now()-attachedAt);
-   startupTimer=setTimeout(()=>{
-     if(media!==video || stream!==attempt || !active() || !playingRoute() ||
-        document.hidden || attempt.playMs!=null)return;
-     if (!fastShortStart || attempt.recovery) {
-       video.recoverPlayback('起播无进展');
-       return;
-     }
-     if (attempt.fallbackController) return;
+ // Fetch a backup early, but allow the active DASH connection to finish.
+ if (attempt && autoStart) {
+   const isCurrent = () => media===video && stream===attempt && active() &&
+     playingRoute() && !document.hidden && attempt.playMs==null;
+   const tryBackup = () => {
+     if (!isCurrent() || !attempt.manifest || attempt.recovery || attempt.fallbackController) return;
      const controller = attempt.fallbackController = new AbortController();
-     timingMark('并行查询 MP4 备用源');
+     timingMark('查询 MP4 备用源');
      const path='play?id='+encodeURIComponent(v.id)+'&page='+partAtMount+'&format=mp4';
      request(path,false,controller.signal).then(result=>{
-       if (media!==video || stream!==attempt || attempt.playMs!=null || document.hidden || controller.signal.aborted) return;
-       if (result.src) void watchVideo(true,true,true,1,result);
-       else video.recoverPlayback('起播无进展');
+       if (isCurrent() && result.src) attempt.backupSource=result;
      }).catch(()=>{
-       if (media===video && stream===attempt && attempt.playMs==null && !controller.signal.aborted)
-         video.recoverPlayback('起播无进展');
+       if (isCurrent()) timingMark('MP4 备用源不可用，继续 DASH');
      });
-   }, Math.max(0,Math.min(remaining,attempt.manifest?4200:6500)));
- }
- if(attempt && autoStart){
-   armStartup();
-   video.addEventListener('loadedmetadata',armStartup,{once:true});
-   video.addEventListener('progress',armStartup);
-   video.addEventListener('playing',()=>video.removeEventListener('progress',armStartup),{once:true});
+   };
+   const backupTimer = setTimeout(tryBackup,shortRoute()?2500:4000);
+   attempt.cancelStartup = () => clearTimeout(backupTimer);
+   startupTimer = setTimeout(()=>{
+     attempt.cancelStartup();
+     if (!isCurrent()) return;
+     if (attempt.backupSource) {
+       timingMark('DASH 首帧超时，切换已获取的 MP4');
+       void watchVideo(true,true,true,1,attempt.backupSource);
+     } else {
+       video.recoverPlayback('起播超时');
+     }
+   }, attempt.manifest?11000:14000);
  }
  function setMediaFailure(){
   release();stream=null;state.playError='media-timeout';state.notice='暂时无法读取此视频，请重试播放。';
@@ -1633,6 +1628,7 @@ async function mountMedia(){const mount=document.querySelector('.bili-media-moun
   clearTimeout(startupTimer);clearBuffer();
   if(!attempt||stream!==attempt)return;
   attempt.fallbackController?.abort();
+  attempt.cancelStartup?.();
   if(attempt.playMs==null){attempt.playMs=Math.round(performance.now()-attempt.started);attempt.captions?.();
     if(attempt.manifest)dashBlockedUntil=0;
     if(deferredDetails?.selection===selected()){
@@ -1992,6 +1988,8 @@ document.addEventListener('visibilitychange', () => {
   if (document.hidden) {
     cancelShortPreload();
     clearTimeout(startupTimer);
+    stream?.cancelStartup?.();
+    stream?.fallbackController?.abort();
     clearOverlay();
     media?.pause();
   } else {

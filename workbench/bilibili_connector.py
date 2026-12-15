@@ -290,7 +290,10 @@ _SIGNING_KEY = os.environ.get('GLASSTUBE_PLAYBACK_SECRET', '').encode()
 
 def _playback_token(namespace, payload):
  encoded = base64.urlsafe_b64encode(zlib.compress(payload)).decode().rstrip('=')
- body = f'{int(time.time())+1800}.{encoded}'
+ expires = int(time.time())+1800
+ if namespace=='init':
+  expires=(int(time.time())//300+2)*300
+ body = f'{expires}.{encoded}'
  signature = hmac.digest(_SIGNING_KEY, (namespace+':'+body).encode(), 'sha256').hex()
  return body+'.'+signature
 
@@ -392,7 +395,12 @@ def dash_manifest(info):
    prefix_end=max(int(init.split('-')[1]),int(index.split('-')[1]))
    SubElement(rep,'BaseURL').text=media_url(url,prefix_end)
    base=SubElement(rep,'SegmentBase',indexRange=index)
-   SubElement(base,'Initialization',range=init)
+   start,end=map(int,init.split('-'))
+   if _SIGNING_KEY and start==0 and end<=prefix_end<16384:
+    payload=json.dumps([url,prefix_end,init],separators=(',',':')).encode()
+    SubElement(base,'Initialization',sourceURL='/api/bilibili/init?token='+_playback_token('init',payload))
+   else:
+    SubElement(base,'Initialization',range=init)
  payload = tostring(mpd, encoding='utf-8')
  if _SIGNING_KEY:
   return '/api/bilibili/manifest?token='+_playback_token('manifest',payload)
@@ -598,6 +606,36 @@ def _prefix_response(token,url,end,headers,byte_range):
  response.headers['Server-Timing']=f'{"prefix_cache" if hit else "prefix_fetch"};dur={(time.perf_counter()-started)*1000:.1f}'
  response.status=206
  return response
+
+
+def open_initialization(token):
+ payload=_playback_payload('init',token)
+ if payload is None:return None
+ try:
+  url,prefix_end,byte_range=json.loads(payload)
+  if not approved_url(url) or not isinstance(prefix_end,int) or not re.fullmatch(r'0-[0-9]{1,5}',byte_range):
+   return None
+  headers={'Referer':'https://www.bilibili.com/', 'User-Agent':'Mozilla/5.0'}
+  cached=_prefix_response(token,url,prefix_end,headers,'bytes='+byte_range)
+  if cached:return cached
+  end=int(byte_range.split('-')[1])
+  if not 0<=end<=prefix_end<16384:return None
+  try:
+   req=urllib.request.Request(url,headers={**headers,'Range':'bytes='+byte_range})
+   with fetch_media(req,timeout=5) as upstream:
+    if upstream.status!=206 or not re.fullmatch(r'bytes '+byte_range+r'/\d+',upstream.headers.get('Content-Range','')):return None
+    mime=upstream.headers.get_content_type()
+    if not _media_type(mime):return None
+    payload=upstream.read(end+1)
+    if len(payload)!=end+1:return None
+   response=io.BytesIO(payload)
+   response.headers=Message()
+   response.headers['Content-Type']=mime
+   response.headers['Server-Timing']='init_exact_range'
+   return response
+  except OSError:return None
+ except (ValueError,TypeError):
+  return None
 
 
 def _media_type(mime):

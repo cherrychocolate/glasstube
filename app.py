@@ -26,13 +26,25 @@ def bilibili(endpoint):
         return jsonify(error='账号授权未启用'), 403
 
     token = request.args.get('token', '')
-    if endpoint in {'play', 'manifest', 'media'} and not os.environ.get('GLASSTUBE_PLAYBACK_SECRET'):
+    if endpoint in {'play', 'manifest', 'media', 'init'} and not os.environ.get('GLASSTUBE_PLAYBACK_SECRET'):
         return jsonify(error='尚未配置在线播放器。'), 503
     if endpoint == 'manifest':
         payload = connector.manifest_payload(token)
         if not payload:
             return jsonify(error='播放地址已过期。'), 404
         return Response(payload, mimetype='application/dash+xml', headers={'Cache-Control': 'no-store'})
+    if endpoint == 'init':
+        # The signed URL identifies one exact byte slice. Range is not part of its cache key.
+        initialization = connector.open_initialization(token)
+        if initialization is None:
+            return jsonify(error='视频初始化数据暂不可用。'), 502
+        with initialization:
+            response = Response(initialization.read(), mimetype=initialization.headers.get_content_type())
+            response.headers['Server-Timing'] = initialization.headers['Server-Timing']
+        response.headers['Cache-Control'] = 'public, max-age=15'
+        response.headers['Vercel-CDN-Cache-Control'] = 'public, s-maxage=15'
+        response.vary.add('Origin')
+        return response
     if endpoint == 'media':
         media_started = perf_counter()
         trace = uuid4().hex[:12]

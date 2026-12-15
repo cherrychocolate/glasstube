@@ -9,3 +9,22 @@ body{display:grid;place-items:center;overflow:hidden}
   body{background:#0b0c0e}
   .os-display{border-radius:6px;box-shadow:0 0 0 1px #2a2d33,0 30px 80px #0009}
 }
+
+/* Let the Android display determine the landscape bounds while preserving portrait layout. */
+@media (orientation: landscape) {
+  .os-display {
+    width: 100vw;
+    height: 100dvh;
+    border-radius: 0;
+    box-shadow: none;
+  }
+  .os-display .bili-browsing .bili-section-bar {
+    margin-top: clamp(4px, 2dvh, 12px) !important;
+    gap: clamp(2px, 0.75vw, 6px);
+  }
+  .os-display .bili-browsing .bili-section-bar button {
+    min-width: 0;
+    height: clamp(32px, 8dvh, 46px);
+    font-size: clamp(10px, 2.25vw, 18px);
+  }
+}

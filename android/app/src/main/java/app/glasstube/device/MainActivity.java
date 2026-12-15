@@ -2,6 +2,7 @@ package app.glasstube.device;
 
 import android.app.Activity;
 import android.os.Bundle;
+import android.view.View;
 import android.os.PowerManager;
 import android.content.BroadcastReceiver;
 import android.content.Context;
@@ -74,12 +75,35 @@ public final class MainActivity extends Activity {
         }
     }
 
+    @Override public void onWindowFocusChanged(boolean hasFocus) {
+        super.onWindowFocusChanged(hasFocus);
+        if (hasFocus) {
+            getWindow().getDecorView().setSystemUiVisibility(
+                View.SYSTEM_UI_FLAG_FULLSCREEN | View.SYSTEM_UI_FLAG_HIDE_NAVIGATION |
+                View.SYSTEM_UI_FLAG_IMMERSIVE_STICKY);
+        }
+    }
+
+    @Override public void onBackPressed() {
+        if (webView == null) {
+            super.onBackPressed();
+            return;
+        }
+        webView.evaluateJavascript("Boolean(window.BilibiliService?.back())", handled -> {
+            if (!"true".equals(handled)) finish();
+        });
+    }
+
     private void openPlayer(int port) {
         if (isFinishing() || isDestroyed()) return;
         webView = new WebView(this);
         String origin = "http://127.0.0.1:" + port;
         webView.getSettings().setJavaScriptEnabled(true);
         webView.getSettings().setDomStorageEnabled(true);
+        webView.getSettings().setUseWideViewPort(true);
+        webView.getSettings().setLoadWithOverviewMode(false);
+        webView.getSettings().setTextZoom(100);
+        webView.setFocusableInTouchMode(true);
         webView.getSettings().setMediaPlaybackRequiresUserGesture(false);
         webView.getSettings().setAllowFileAccess(false);
         webView.getSettings().setAllowContentAccess(false);
@@ -90,6 +114,7 @@ public final class MainActivity extends Activity {
             }
         });
         setContentView(webView);
+        webView.requestFocus();
         webView.loadUrl(origin + "/");
     }
 

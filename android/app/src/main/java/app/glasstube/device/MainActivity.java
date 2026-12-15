@@ -2,6 +2,11 @@ package app.glasstube.device;
 
 import android.app.Activity;
 import android.os.Bundle;
+import android.os.PowerManager;
+import android.content.BroadcastReceiver;
+import android.content.Context;
+import android.content.Intent;
+import android.content.IntentFilter;
 import android.webkit.WebView;
 import android.webkit.WebViewClient;
 import android.webkit.WebResourceRequest;
@@ -16,9 +21,20 @@ import java.io.InputStream;
 public final class MainActivity extends Activity {
     private static final Object ASSET_LOCK = new Object();
     private WebView webView;
+    private final BroadcastReceiver powerReceiver = new BroadcastReceiver() {
+        @Override public void onReceive(Context context, Intent intent) { syncPowerMode(); }
+    };
+
+    private void syncPowerMode() {
+        if (webView == null) return;
+        boolean enabled = getSystemService(PowerManager.class).isPowerSaveMode();
+        webView.evaluateJavascript("window.glassTubePowerSaver=" + enabled +
+            ";window.dispatchEvent(new Event('glasstube-power-change'))", null);
+    }
 
     @Override public void onCreate(Bundle saved) {
         super.onCreate(saved);
+        registerReceiver(powerReceiver, new IntentFilter(PowerManager.ACTION_POWER_SAVE_MODE_CHANGED));
         TextView status = new TextView(this);
         status.setText("正在启动 GlassTube…");
         setContentView(status);
@@ -68,6 +84,7 @@ public final class MainActivity extends Activity {
         webView.getSettings().setAllowFileAccess(false);
         webView.getSettings().setAllowContentAccess(false);
         webView.setWebViewClient(new WebViewClient() {
+            @Override public void onPageFinished(WebView view, String url) { syncPowerMode(); }
             @Override public boolean shouldOverrideUrlLoading(WebView view, WebResourceRequest request) {
                 return request.isForMainFrame() && !request.getUrl().toString().startsWith(origin + "/");
             }
@@ -87,9 +104,11 @@ public final class MainActivity extends Activity {
     @Override protected void onResume() {
         super.onResume();
         if (webView != null) webView.onResume();
+        syncPowerMode();
     }
 
     @Override protected void onDestroy() {
+        unregisterReceiver(powerReceiver);
         if (webView != null) {
             setContentView(new android.widget.FrameLayout(this));
             webView.destroy();

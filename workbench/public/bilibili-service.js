@@ -365,7 +365,7 @@ function monitorQuality(player, video) {
     if (levels.length !== 2) return;
     const kbps = player.getAverageThroughput('video');
     const needed = levels[1].bitrate / 1000 * Math.max(1, video.playbackRate);
-    const limited = navigator.connection?.saveData || ['slow-2g','2g'].includes(navigator.connection?.effectiveType);
+    const limited = !fastShortPlayback() || navigator.connection?.saveData || ['slow-2g','2g'].includes(navigator.connection?.effectiveType);
     if (upgraded && (limited || (kbps > 0 && kbps < needed * 1.1))) {
       player.setQualityFor('video',0,false);
       upgraded = false;
@@ -389,7 +389,7 @@ function hasPlaybackReserve(video, seconds = 2) {
 }
 
 // Use bounded lookahead for short-video swipes.
-const fastShortPlayback = true;
+const fastShortPlayback = () => window.glassTubePowerSaver !== true;
 let shortPreload;
 const attemptedShortPreloads = new WeakSet();
 
@@ -400,8 +400,14 @@ function cancelShortPreload() {
   previous?.player?.reset();
 }
 
+window.addEventListener('glasstube-power-change', () => {
+  if (fastShortPlayback()) return;
+  cancelShortPreload();
+  stream?.fallbackController?.abort();
+});
+
 function prepareNextShort(video) {
-  if (!fastShortPlayback || !shortRoute() || document.hidden ||
+  if (!fastShortPlayback() || !shortRoute() || document.hidden ||
       navigator.connection?.saveData || ['slow-2g','2g'].includes(navigator.connection?.effectiveType)) return;
   const next = shorts.items[shorts.index+1];
   if (!next) return;
@@ -1589,7 +1595,7 @@ async function mountMedia(){const mount=document.querySelector('.bili-media-moun
  // One deadline per attempt. Metadata or a newly appended fragment earns
  // more time, but repeated progress events cannot keep a dead stream alive.
  const attachedAt=performance.now();
- const fastShortStart = fastShortPlayback && shortRoute() && !!attempt?.manifest;
+ const fastShortStart = fastShortPlayback() && shortRoute() && !!attempt?.manifest;
  function armStartup() {
    if(!attempt || media!==video || attempt.playMs!=null || document.hidden)return;
    clearTimeout(startupTimer);
@@ -1664,7 +1670,7 @@ async function mountMedia(){const mount=document.querySelector('.bili-media-moun
      media.recoverPlayback('DASH 错误');
    });
 
-   const reserve = shortRoute() ? (fastShortPlayback ? 12 : 4) : 10;
+   const reserve = shortRoute() ? (fastShortPlayback() ? 12 : 4) : 10;
    monitorQuality(dash,media);
    dash.updateSettings({streaming:{
      abr:startupAbr(),
